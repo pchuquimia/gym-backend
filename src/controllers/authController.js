@@ -1345,8 +1345,12 @@ const completeOnboarding = asyncHandler(async (req, res) => {
     "profile.goal": req.body.goal,
     "profile.experienceLevel": req.body.experienceLevel,
     "profile.weeklyFrequency": req.body.weeklyFrequency,
-    "profile.weight": req.body.weight,
-    "profile.height": req.body.height,
+    ...(req.body.weight === undefined
+      ? {}
+      : { "profile.weight": req.body.weight }),
+    ...(req.body.height === undefined
+      ? {}
+      : { "profile.height": req.body.height }),
     "profile.healthNotes": String(req.body.healthNotes || "").trim(),
     "onboarding.accountType": "athlete",
     "onboarding.status": "complete",

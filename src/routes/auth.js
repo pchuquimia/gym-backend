@@ -372,10 +372,16 @@ router.patch(
       .withMessage("Frecuencia semanal invalida")
       .toInt(),
     body("weight")
+      .if((value, { req }) =>
+        value !== undefined || Boolean(req.user?.assignedTrainerId),
+      )
       .isFloat({ min: 20, max: 500 })
       .withMessage("Peso invalido")
       .toFloat(),
     body("height")
+      .if((value, { req }) =>
+        value !== undefined || Boolean(req.user?.assignedTrainerId),
+      )
       .isFloat({ min: 80, max: 250 })
       .withMessage("Altura invalida")
       .toFloat(),

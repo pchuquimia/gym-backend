@@ -91,6 +91,29 @@ test("clients cannot grant themselves coach access or review requests", async ()
   expect((await User.findById(user.id)).role).toBe("Cliente");
 });
 
+test.each([null, 68.5])("independent onboarding preserves an omitted weight (%s)", async (weight) => {
+  const user = await account({
+    onboarding: { accountType: "athlete", status: "pending" },
+    profile: { weight, height: null },
+  });
+  const result = await request(app)
+    .patch("/api/auth/onboarding")
+    .set("Authorization", token(user))
+    .send({
+      name: "Beta User",
+      username: "beta_user",
+      goal: "mantenimiento",
+      experienceLevel: "beginner",
+      weeklyFrequency: 3,
+    })
+    .expect(200);
+
+  expect(result.body.user.onboarding.status).toBe("complete");
+  const saved = await User.findById(user.id);
+  expect(saved.profile.weight).toBe(weight);
+  expect(saved.profile.height).toBeNull();
+});
+
 test("approval grants coach tools on the same account and cannot be applied twice", async () => {
   const user = await account();
   const admin = await account({ role: "Admin" });
