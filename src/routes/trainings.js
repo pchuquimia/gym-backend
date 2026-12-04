@@ -77,13 +77,85 @@ const router = Router();
 router.use(protect);
 
 const queueAthleteMetricsRefresh = async (ownerId, trainingDate) => {
-  await enqueueAthleteMetricRefresh(ownerId, trainingDate);
+  try {
+    await enqueueAthleteMetricRefresh(ownerId, trainingDate);
+  } catch (error) {
+    console.warn(
+      `[metrics] No se pudo encolar el resumen diario de ${ownerId}: ${error.message}`,
+    );
+  }
   void refreshAthleteDailyMetric(ownerId, trainingDate).catch((error) => {
     console.warn(
       `[metrics] No se pudo actualizar el resumen diario de ${ownerId}: ${error.message}`,
     );
   });
 };
+
+const findDuplicateRegistration = ({ ownerId, date, routineId }, excludeId) => {
+  if (!routineId) return null;
+  return Training.findOne({
+    ownerId,
+    date,
+    routineId,
+    ...(excludeId ? { _id: { $ne: excludeId } } : {}),
+  })
+    .sort({ updatedAt: -1, _id: -1 })
+    .select("_id updatedAt ownerId sessionType supervisedBy")
+    .lean();
+};
+
+const sendDuplicateRegistration = async (req, res, existing) => {
+  const existingTrainingId = String(existing._id);
+  const canReplace = await canMutateTraining(req, existing);
+  return res.status(409).json({
+    error: canReplace
+      ? "Ya existe un entrenamiento para esta rutina en la fecha seleccionada"
+      : "El atleta ya registró esta rutina en esa fecha. Puede editarla desde su historial.",
+    code: "DUPLICATE_TRAINING",
+    existingTrainingId,
+    details: {
+      existingTrainingId,
+      updatedAt: existing.updatedAt || null,
+      canReplace,
+    },
+  });
+};
+
+const findSubmittedTraining = (trainingId, ownerId, startedBy) => {
+  if (!trainingId) return null;
+  return Training.findOne({
+    _id: trainingId,
+    ownerId,
+    ...(ownerId === startedBy
+      ? { $or: [{ startedBy }, { startedBy: null }] }
+      : { startedBy }),
+  });
+};
+
+const sendTrainingReplay = async (res, training, startedById, requestId) => {
+  await clearCompletedTrainingDraft({
+    ownerId: training.ownerId,
+    startedById,
+    trainingId: requestId,
+  });
+  res.set("Idempotent-Replay", "true");
+  return res.status(200).json(training);
+};
+
+const sendTrainingVersionConflict = (res, isReplacement) =>
+  res.status(409).json({
+    error: isReplacement
+      ? "La sesión guardada cambió. Revisa el registro antes de reemplazarlo."
+      : "Esta sesión cambió en otro dispositivo. Tus cambios siguen en pantalla.",
+    code: isReplacement
+      ? "TRAINING_REPLACEMENT_CHANGED"
+      : "TRAINING_EDIT_CHANGED",
+  });
+
+const matchesTrainingWrite = (receipt, requestId, actorId) =>
+  requestId &&
+  receipt?.requestId === requestId &&
+  receipt?.startedById === actorId;
 
 const canMutateTraining = async (req, training) => {
   if (!training?.ownerId) return false;
@@ -445,7 +517,7 @@ router.get("/exercise-history", async (req, res, next) => {
     const filter = await getAccessibleOwnerFilter(req, exerciseMatch);
     const trainings = await Training.find(
       filter,
-      "date createdAt routineId routineName trainingPlanId trainingPlanSlotId progressScopeId branch exercises.exerciseId exercises.exerciseName exercises.movementMode exercises.weightBasis exercises.barWeightKg exercises.implementCount exercises.equipment exercises.sets.seriesType exercises.sets.weightKg exercises.sets.reps exercises.sets.done exercises.sets.entries.weightKg exercises.sets.entries.reps exercises.sets.entries.done exercises.sets.entries.completedAt",
+      "date createdAt routineId routineName trainingPlanId trainingPlanSlotId progressScopeId branch exercises.exerciseId exercises.exerciseName exercises.movementMode exercises.weightBasis exercises.barWeightKg exercises.implementCount exercises.equipment exercises.loadType exercises.seriesType exercises.plannedSetCount exercises.sets.order exercises.sets.seriesType exercises.sets.weightKg exercises.sets.reps exercises.sets.done exercises.sets.entries.order exercises.sets.entries.weightKg exercises.sets.entries.reps exercises.sets.entries.done exercises.sets.entries.completedAt",
     )
       .sort({ date: -1, createdAt: -1 })
       .maxTimeMS(10000)
@@ -879,11 +951,34 @@ router.get("/:id", async (req, res, next) => {
 router.post("/", async (req, res, next) => {
   try {
     const payload = { ...req.body };
-    const ownerId = payload.ownerId || req.user.id;
+    const ownerId = String(payload.ownerId || req.user.id);
     if (!(await ensureCanAccessOwner(req, ownerId))) {
       return res.status(403).json({ error: "No autorizado" });
     }
     payload.ownerId = ownerId;
+    // The plan or routine may have changed since the original write succeeded.
+    payload._id = payload.id || payload._id;
+    delete payload.id;
+    delete payload.replacementReceipt;
+    delete payload.editReceipt;
+    const replay = await findSubmittedTraining(
+      payload._id,
+      ownerId,
+      req.user.id,
+    );
+    if (replay) return sendTrainingReplay(res, replay, req.user.id, payload._id);
+
+    const normalizedDate = normalizeTrainingDateKey(payload.date || new Date());
+    if (!normalizedDate) {
+      return res.status(400).json({
+        error: "La fecha del entrenamiento no es válida",
+        code: "INVALID_TRAINING_DATE",
+      });
+    }
+    payload.date = normalizedDate;
+    const duplicate = await findDuplicateRegistration(payload, payload._id);
+    if (duplicate) return await sendDuplicateRegistration(req, res, duplicate);
+
     if (payload.routineId) {
       const routine = await Routine.findOne({
         _id: payload.routineId,
@@ -929,21 +1024,7 @@ router.post("/", async (req, res, next) => {
     payload.sessionType = isSupervised ? "supervised" : "personal";
     payload.startedBy = req.user.id;
     payload.supervisedBy = isSupervised ? req.user.id : null;
-    // si viene id, usarlo como _id; si no, dejar que el schema genere uno
-    if (payload.id) payload._id = payload.id;
-    delete payload.id;
     delete payload.durationOverrideSeconds;
-    // normalizar fecha a string local yyyy-mm-dd para evitar corrimientos por zona horaria
-    const normalizedDate = payload.date
-      ? normalizeTrainingDateKey(payload.date)
-      : normalizeTrainingDateKey(new Date());
-    if (!normalizedDate) {
-      return res.status(400).json({
-        error: "La fecha del entrenamiento no es valida",
-        code: "INVALID_TRAINING_DATE",
-      });
-    }
-    payload.date = normalizedDate;
     payload.registrationKey = buildTrainingRegistrationKey({
       ownerId,
       date: payload.date,
@@ -978,6 +1059,14 @@ router.post("/", async (req, res, next) => {
         (linkedPlan.scheduleMode !== "fixed" &&
           linkedPlanSlotIndex !== expectedCycleIndex);
       if (requiresAcknowledgement && !payload.scheduleOverride?.acknowledged) {
+        const replay = await findSubmittedTraining(
+          payload._id,
+          ownerId,
+          req.user.id,
+        );
+        if (replay) {
+          return sendTrainingReplay(res, replay, req.user.id, payload._id);
+        }
         return res.status(409).json({
           error: "Confirma que deseas guardar este entrenamiento en un día distinto al planificado.",
           code: "TRAINING_SCHEDULE_CONFIRMATION_REQUIRED",
@@ -1014,7 +1103,7 @@ router.post("/", async (req, res, next) => {
       buildOrderSignature(payload.exercises);
     payload.timeEvents = normalizeTimeEvents(payload.timeEvents);
     const timingSummary = calculateTimingSummary(payload.timeEvents);
-    if (timingSummary.durationSeconds > 0) {
+    if (payload.timeEvents.length > 0) {
       payload.durationSeconds = timingSummary.durationSeconds;
       payload.exerciseDurations = timingSummary.exerciseDurations;
     }
@@ -1032,6 +1121,7 @@ router.post("/", async (req, res, next) => {
         code: submission.code,
       });
     }
+    payload.exercises = submission.exercises;
     const loadMetrics = submission.loadMetrics;
     payload.totalVolume = loadMetrics.recordedKg;
     payload.volumeBreakdown = loadMetrics;
@@ -1040,58 +1130,32 @@ router.post("/", async (req, res, next) => {
     try {
       training = await Training.create(payload);
     } catch (createError) {
-      if (createError?.code === 11000 && payload._id) {
-        const existing = await Training.findOne({
-          _id: String(payload._id),
+      if (createError?.code === 11000) {
+        const replay = await findSubmittedTraining(
+          payload._id,
           ownerId,
-        });
-        if (existing) {
-          await clearCompletedTrainingDraft({
-            ownerId,
-            startedById: req.user.id,
-            trainingId: existing._id,
-          });
-          res.set("Idempotent-Replay", "true");
-          return res.status(200).json(existing);
+          req.user.id,
+        );
+        if (replay) {
+          return sendTrainingReplay(res, replay, req.user.id, payload._id);
         }
-      }
-      if (createError?.code === 11000 && payload.routineId) {
-        const existing = await Training.findOne({
-          ownerId,
-          date: payload.date,
-          routineId: payload.routineId,
-        }).lean();
-        if (existing) {
-          return res.status(409).json({
-            error:
-              "Ya existe un entrenamiento para esta rutina en la fecha seleccionada",
-            code: "DUPLICATE_TRAINING",
-            existingTrainingId: String(existing._id),
-          });
-        }
+        const duplicate = await findDuplicateRegistration(payload, payload._id);
+        if (duplicate) return await sendDuplicateRegistration(req, res, duplicate);
       }
       throw createError;
     }
     const registrationWarnings = [];
     if (payload.routineId) {
       try {
-        const plan = payload.trainingPlanId
-          ? await TrainingPlan.findOne({
-              _id: payload.trainingPlanId,
-              athleteId: ownerId,
-              status: "active",
-              scheduleMode: {
-                $in: ["flexible_guided", "sequential_cycle"],
-              },
-            })
+        const cycleModes = ["flexible_guided", "sequential_cycle"];
+        const plan = linkedPlan
+          ? linkedPlan
           : await TrainingPlan.findOne({
               athleteId: ownerId,
               status: "active",
-              scheduleMode: {
-                $in: ["flexible_guided", "sequential_cycle"],
-              },
+              scheduleMode: { $in: cycleModes },
               "weeklySchedule.routineId": payload.routineId,
-            });
+            }).lean();
         const schedule = plan?.weeklySchedule || [];
         const currentIndex = Number(plan?.cycleProgress?.currentIndex || 0);
         const selectedIndex = payload.trainingPlanSlotId
@@ -1105,6 +1169,7 @@ router.post("/", async (req, res, next) => {
         );
         if (
           plan &&
+          cycleModes.includes(plan.scheduleMode) &&
           selected?.type === "training" &&
           (payload.trainingPlanSlotId
             ? selected.slotId === payload.trainingPlanSlotId
@@ -1119,9 +1184,9 @@ router.post("/", async (req, res, next) => {
               athleteId: ownerId,
               status: "active",
               "cycleProgress.currentIndex": currentIndex,
-              "cycleProgress.lastTrainingId": {
-                $ne: String(training._id),
-              },
+              "cycleProgress.lastTrainingId":
+                plan.cycleProgress?.lastTrainingId || null,
+              ...(plan.updatedAt ? { updatedAt: plan.updatedAt } : {}),
             },
             {
               $set: {
@@ -1286,6 +1351,32 @@ router.put("/:id", async (req, res, next) => {
     if (!(await canMutateTraining(req, current))) {
       return res.status(403).json({ error: "No autorizado" });
     }
+    const replacement = payload.replacement;
+    const edit = payload.edit;
+    const write = replacement ?? edit;
+    delete payload.replacement;
+    delete payload.edit;
+    delete payload.replacementReceipt;
+    delete payload.editReceipt;
+    const requestId = String(write?.requestId || "").trim();
+    if (
+      (replacement && edit) ||
+      (write && (!requestId || !Object.hasOwn(write, "expectedUpdatedAt")))
+    ) {
+      return res.status(400).json({
+        error: "Identificador o versión del cambio inválidos",
+      });
+    }
+    const receiptField = replacement ? "replacementReceipt" : "editReceipt";
+    const sendWriteReplay = (training) => {
+      if (replacement) {
+        return sendTrainingReplay(res, training, req.user.id, requestId);
+      }
+      return res.set("Idempotent-Replay", "true").status(200).json(training);
+    };
+    if (matchesTrainingWrite(current[receiptField], requestId, req.user.id)) {
+      return sendWriteReplay(current);
+    }
     delete payload._id;
     delete payload.id;
     delete payload.durationOverrideSeconds;
@@ -1303,6 +1394,31 @@ router.put("/:id", async (req, res, next) => {
       });
     }
     payload.date = normalizedDate;
+    payload.routineId ??= current.routineId;
+    const registrationChanged =
+      payload.date !== current.date || payload.routineId !== current.routineId;
+    if (requestId) {
+      const currentVersion = current.updatedAt?.toISOString() || null;
+      if (
+        (replacement && registrationChanged) ||
+        currentVersion !== write.expectedUpdatedAt
+      ) {
+        return sendTrainingVersionConflict(res, Boolean(replacement));
+      }
+      payload[receiptField] = {
+        requestId,
+        startedById: req.user.id,
+      };
+    }
+    if (registrationChanged) {
+      const duplicate = await findDuplicateRegistration(payload, req.params.id);
+      if (duplicate) return await sendDuplicateRegistration(req, res, duplicate);
+    }
+    payload.trainingPlanId = current.trainingPlanId;
+    payload.trainingPlanSlotId = current.trainingPlanSlotId;
+    payload.scheduleOverride = current.scheduleOverride?.acknowledged
+      ? { ...current.scheduleOverride, actualDate: payload.date }
+      : current.scheduleOverride;
     payload.registrationKey = buildTrainingRegistrationKey({
       ownerId: current.ownerId,
       date: payload.date,
@@ -1319,19 +1435,33 @@ router.put("/:id", async (req, res, next) => {
     payload.orderSignature =
       String(payload.orderSignature || "").trim() ||
       buildOrderSignature(payload.exercises);
-    payload.timeEvents = normalizeTimeEvents(payload.timeEvents);
-    const timingSummary = calculateTimingSummary(payload.timeEvents);
-    if (current.durationOverrideSeconds != null) {
-      payload.durationOverrideSeconds = current.durationOverrideSeconds;
-      payload.durationSeconds = current.durationOverrideSeconds;
-    } else if (timingSummary.durationSeconds > 0) {
-      payload.durationSeconds = timingSummary.durationSeconds;
-      payload.exerciseDurations = timingSummary.exerciseDurations;
+    if (edit) {
+      for (const field of [
+        "timeEvents",
+        "durationSeconds",
+        "exerciseDurations",
+        "workSeconds",
+        "restSeconds",
+        "preparationSeconds",
+        "pauseSeconds",
+      ]) {
+        delete payload[field];
+      }
+    } else {
+      payload.timeEvents = normalizeTimeEvents(payload.timeEvents);
+      const timingSummary = calculateTimingSummary(payload.timeEvents);
+      if (current.durationOverrideSeconds != null) {
+        payload.durationOverrideSeconds = current.durationOverrideSeconds;
+        payload.durationSeconds = current.durationOverrideSeconds;
+      } else if (payload.timeEvents.length > 0) {
+        payload.durationSeconds = timingSummary.durationSeconds;
+        payload.exerciseDurations = timingSummary.exerciseDurations;
+      }
+      payload.workSeconds = timingSummary.workSeconds;
+      payload.restSeconds = timingSummary.restSeconds;
+      payload.preparationSeconds = timingSummary.preparationSeconds;
+      payload.pauseSeconds = timingSummary.pauseSeconds;
     }
-    payload.workSeconds = timingSummary.workSeconds;
-    payload.restSeconds = timingSummary.restSeconds;
-    payload.preparationSeconds = timingSummary.preparationSeconds;
-    payload.pauseSeconds = timingSummary.pauseSeconds;
     const submission = validateTrainingSubmission({
       date: payload.date,
       exercises: payload.exercises,
@@ -1342,14 +1472,42 @@ router.put("/:id", async (req, res, next) => {
         code: submission.code,
       });
     }
+    payload.exercises = submission.exercises;
     const loadMetrics = submission.loadMetrics;
     payload.totalVolume = loadMetrics.recordedKg;
     payload.volumeBreakdown = loadMetrics;
-    const updated = await Training.findByIdAndUpdate(req.params.id, payload, {
-      new: true,
-      runValidators: true,
-    });
-    if (!updated) return res.status(404).json({ error: "Not found" });
+    const filter = { _id: req.params.id };
+    if (requestId) filter.updatedAt = current.updatedAt || null;
+    let updated;
+    try {
+      updated = await Training.findOneAndUpdate(filter, payload, {
+        new: true,
+        runValidators: true,
+      });
+    } catch (error) {
+      if (error?.code === 11000) {
+        const duplicate = await findDuplicateRegistration(payload, req.params.id);
+        if (duplicate) return await sendDuplicateRegistration(req, res, duplicate);
+      }
+      throw error;
+    }
+    if (!updated) {
+      if (requestId) {
+        const saved = await Training.findById(req.params.id).lean();
+        if (matchesTrainingWrite(saved?.[receiptField], requestId, req.user.id)) {
+          return sendWriteReplay(saved);
+        }
+        return sendTrainingVersionConflict(res, Boolean(replacement));
+      }
+      return res.status(404).json({ error: "Not found" });
+    }
+    if (replacement && requestId) {
+      await clearCompletedTrainingDraft({
+        ownerId: updated.ownerId,
+        startedById: req.user.id,
+        trainingId: requestId,
+      });
+    }
     await Promise.all(
       [...new Set([current.date, updated.date].filter(Boolean))].map((date) =>
         queueAthleteMetricsRefresh(updated.ownerId, date),

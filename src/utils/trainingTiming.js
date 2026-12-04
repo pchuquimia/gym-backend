@@ -39,6 +39,7 @@ export const calculateTimingSummary = (events = []) => {
   let restSeconds = 0;
   let pauseSeconds = 0;
   let recordedWorkSeconds = 0;
+  let unassignedActiveSeconds = 0;
   const exerciseMap = new Map();
   const exerciseRestMap = new Map();
   const exerciseWorkMap = new Map();
@@ -67,6 +68,8 @@ export const calculateTimingSummary = (events = []) => {
           (exerciseRestMap.get(activeExerciseId) || 0) + delta,
         );
       }
+    } else if (!resting) {
+      unassignedActiveSeconds += delta;
     }
   };
 
@@ -129,54 +132,43 @@ export const calculateTimingSummary = (events = []) => {
     }
   });
 
-  const workSeconds = hasSetCompletionEvents
-    ? Math.min(durationSeconds, recordedWorkSeconds)
-    : hasRestEvents
-      ? Math.max(0, durationSeconds - restSeconds)
-      : null;
-  const preparationSeconds = hasSetCompletionEvents
-    ? Math.max(0, durationSeconds - restSeconds - workSeconds)
-    : null;
   const exerciseIds = new Set([
     ...exerciseMap.keys(),
     ...exerciseWorkMap.keys(),
-    ...exerciseRestMap.keys(),
   ]);
+  let assignedWorkSeconds = 0;
+  const breakdown = Array.from(exerciseIds, (exerciseId) => {
+    const recorded = exerciseWorkMap.get(exerciseId) || 0;
+    const rest = exerciseRestMap.get(exerciseId) || 0;
+    const tracked = exerciseMap.get(exerciseId) || 0;
+    // Older sessions can have completed sets without an exercise selection.
+    const inferred = tracked === 0 ? Math.min(recorded, unassignedActiveSeconds) : 0;
+    unassignedActiveSeconds -= inferred;
+    const duration = tracked + inferred;
+    const available = duration - rest;
+    const work = hasSetCompletionEvents ? Math.min(available, recorded) : available;
+    assignedWorkSeconds += work;
+    return {
+      exerciseId,
+      durationSeconds: duration,
+      workSeconds: hasSetCompletionEvents || hasRestEvents ? work : null,
+      restSeconds: hasRestEvents ? rest : null,
+      preparationSeconds: hasSetCompletionEvents ? available - work : null,
+    };
+  });
+  const availableSeconds = durationSeconds - restSeconds;
+  const workSeconds = hasSetCompletionEvents
+    ? Math.min(recordedWorkSeconds, assignedWorkSeconds + unassignedActiveSeconds)
+    : hasRestEvents ? availableSeconds : null;
 
   return {
     durationSeconds,
     workSeconds,
     restSeconds: hasRestEvents ? restSeconds : null,
-    preparationSeconds,
+    preparationSeconds: hasSetCompletionEvents ? availableSeconds - workSeconds : null,
     pauseSeconds,
     hasRestEvents,
     hasSetCompletionEvents,
-    exerciseDurations: Array.from(exerciseIds).map((exerciseId) => {
-      const trackedSeconds = exerciseMap.get(exerciseId) || 0;
-      const exerciseRestSeconds = exerciseRestMap.get(exerciseId) || 0;
-      const recordedExerciseWork = exerciseWorkMap.get(exerciseId) || 0;
-      const exerciseWorkSeconds = hasSetCompletionEvents
-        ? Math.min(trackedSeconds || recordedExerciseWork, recordedExerciseWork)
-        : hasRestEvents
-          ? Math.max(0, trackedSeconds - exerciseRestSeconds)
-          : null;
-      const durationSeconds = Math.max(
-        trackedSeconds,
-        (exerciseWorkSeconds || 0) + exerciseRestSeconds,
-      );
-      return {
-        exerciseId,
-        durationSeconds,
-        workSeconds: exerciseWorkSeconds,
-        restSeconds: hasRestEvents ? exerciseRestSeconds : null,
-        preparationSeconds:
-          hasSetCompletionEvents && Number.isFinite(exerciseWorkSeconds)
-            ? Math.max(
-                0,
-                durationSeconds - exerciseRestSeconds - exerciseWorkSeconds,
-              )
-            : null,
-      };
-    }),
+    exerciseDurations: breakdown,
   };
 };

@@ -1,3 +1,11 @@
+import {
+  getEntryReps,
+  getEntryWeight,
+  getTrainingSetEntries,
+  hasRecordedTrainingSet,
+  isTrainingSetComplete,
+  parseTrainingNumber,
+} from "./trainingSetData.js";
 import { getEffectiveWeightKg } from "./weightConfig.js";
 
 const LOAD_TYPES = new Set([
@@ -76,41 +84,16 @@ export const classifyExerciseLoad = (exercise = {}) => {
   return "unknown";
 };
 
-export const isCompletedSet = (set = {}) => {
-  const entries = Array.isArray(set.entries) ? set.entries : [];
-  if (entries.length) return entries.every((entry) => entry.done === true);
-  return set.done === true;
-};
+export const isCompletedSet = (set, exercise = {}) =>
+  isTrainingSetComplete(set, classifyExerciseLoad(exercise) !== "cardio", exercise.seriesType);
 
-export const hasRecordedSetData = (set = {}) => {
-  const entries =
-    Array.isArray(set.entries) && set.entries.length ? set.entries : [set];
-  return entries.some((entry) => {
-    const weight = entry.weightKg ?? entry.weight ?? entry.kg;
-    const reps = entry.reps ?? entry.repetitions;
-    return (
-      entry.done === true ||
-      Boolean(entry.completedAt) ||
-      (weight !== null && weight !== undefined && weight !== "") ||
-      (reps !== null && reps !== undefined && reps !== "")
-    );
-  });
-};
+export const hasRecordedSetData = hasRecordedTrainingSet;
 
-export const getCompletedSetVolume = (set = {}, weightConfig = {}) => {
-  if (!isCompletedSet(set)) return 0;
-  const entries =
-    Array.isArray(set.entries) && set.entries.length ? set.entries : [set];
-  return entries.reduce((sum, entry) => {
-    const weight = getEffectiveWeightKg(
-      entry.weightKg ?? entry.weight ?? entry.kg,
-      weightConfig,
-    );
-    const reps = Number(entry.reps ?? entry.repetitions ?? 0);
-    return sum +
-      (Number.isFinite(weight) && Number.isFinite(reps) && weight > 0 && reps > 0
-        ? weight * reps
-        : 0);
+export const getCompletedSetVolume = (set, exercise) => {
+  if (!isCompletedSet(set, exercise)) return 0;
+  return getTrainingSetEntries(set).reduce((sum, entry) => {
+    const weight = getEffectiveWeightKg(getEntryWeight(entry), exercise);
+    return sum + weight * parseTrainingNumber(getEntryReps(entry));
   }, 0);
 };
 
@@ -131,7 +114,7 @@ export const getTrainingLoadMetrics = (exercises = []) => {
   };
   (Array.isArray(exercises) ? exercises : []).forEach((exercise) => {
     const recordedSets = (exercise.sets || []).filter(hasRecordedSetData);
-    const completedSets = recordedSets.filter(isCompletedSet);
+    const completedSets = recordedSets.filter((set) => isCompletedSet(set, exercise));
     const recordedKg = completedSets.reduce(
       (sum, set) => sum + getCompletedSetVolume(set, exercise),
       0,

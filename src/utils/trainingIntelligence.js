@@ -1,5 +1,6 @@
 import { getEffectiveWeightKg } from "./weightConfig.js";
-import { classifyExerciseLoad } from "./trainingLoad.js";
+import { getTrainingSetEntries, getEntryWeight, getEntryReps, parseTrainingNumber } from "./trainingSetData.js";
+import { classifyExerciseLoad, isCompletedSet } from "./trainingLoad.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -75,22 +76,12 @@ const pearson = (left = [], right = []) => {
   return denominator ? round(numerator / denominator, 2) : null;
 };
 
-const entriesFromSet = (set = {}, weightConfig = {}) => {
-  const source =
-    Array.isArray(set.entries) && set.entries.length ? set.entries : [set];
-  return source
-    .map((entry) => ({
-      weight: getEffectiveWeightKg(
-        entry.weightKg ?? entry.weight ?? entry.kg,
-        weightConfig,
-      ),
-      reps: finite(entry.reps ?? entry.repetitions),
-      done: entry.done ?? set.done,
-    }))
-    .filter(
-      (entry) =>
-        entry.done !== false && entry.weight >= 0 && entry.reps > 0,
-    );
+const entriesFromSet = (set, exercise) => {
+  if (!isCompletedSet(set, exercise)) return [];
+  return getTrainingSetEntries(set).map((entry) => ({
+    weight: getEffectiveWeightKg(getEntryWeight(entry), exercise),
+    reps: parseTrainingNumber(getEntryReps(entry)),
+  }));
 };
 
 const estimateOneRM = (weight, reps) => {
@@ -125,19 +116,22 @@ const sessionMetric = (training = {}) => {
       } else {
         nonComparableSets += 1;
       }
+      const measuresStrength = !["bodyweight", "assisted", "cardio"].includes(loadType);
+      if (measuresStrength || (loadType === "bodyweight" && exercise.weightBasis === "additional")) {
+        calculatedVolume += setVolume;
+      }
       entries.forEach((entry) => {
-        calculatedVolume += entry.weight * entry.reps;
         reps += entry.reps;
         observations += 1;
-        bestOneRM = Math.max(
-          bestOneRM,
-          estimateOneRM(entry.weight, entry.reps),
-        );
+        if (measuresStrength) {
+          bestOneRM = Math.max(bestOneRM, estimateOneRM(entry.weight, entry.reps));
+        }
       });
     });
   });
 
-  const volume = calculatedVolume || finite(training.totalVolume);
+  const hasSets = training.exercises?.some((exercise) => exercise.sets?.length);
+  const volume = hasSets ? calculatedVolume : finite(training.totalVolume);
   const durationMinutes = finite(training.durationSeconds) / 60;
   const completenessChecks = [
     Boolean(training.date),
@@ -646,10 +640,13 @@ const buildDecisionSupport = (
   };
 };
 
-const exerciseKey = (exercise = {}) =>
-  String(exercise.exerciseId || exercise.exerciseName || "")
-    .trim()
-    .toLowerCase();
+const getMovementMode = (exercise) =>
+  exercise.movementMode === "unilateral" ? "unilateral" : "bilateral";
+
+const exerciseKey = (exercise) => {
+  const id = String(exercise.exerciseId || exercise.exerciseName || "").trim().toLowerCase();
+  return id ? `${id}::${getMovementMode(exercise)}` : "";
+};
 
 const roundToHalf = (value) => Math.round(finite(value) * 2) / 2;
 
@@ -666,8 +663,7 @@ const buildExerciseProgression = (
         const key = exerciseKey(exercise);
         if (!key) return;
         const entries = (exercise.sets || [])
-          .flatMap((set) => entriesFromSet(set, exercise))
-          .filter((entry) => entry.done !== false);
+          .flatMap((set) => entriesFromSet(set, exercise));
         if (!entries.length) return;
         const loadType = classifyExerciseLoad(exercise);
         if (loadType === "cardio") return;
@@ -721,7 +717,8 @@ const buildExerciseProgression = (
           ),
         };
         const current = exerciseMap.get(key) || {
-          exerciseId: exercise.exerciseId || key,
+          exerciseId: exercise.exerciseId || exercise.exerciseName,
+          movementMode: getMovementMode(exercise),
           name: exercise.exerciseName || "Ejercicio",
           muscleGroup:
             exercise.primaryMuscleGroup || exercise.muscleGroup || "General",
@@ -922,7 +919,6 @@ const periodExerciseBests = (trainings = [], from, to) => {
         if (loadType === "cardio") return;
         (exercise.sets || [])
           .flatMap((set) => entriesFromSet(set, exercise))
-          .filter((entry) => entry.done !== false)
           .forEach((entry) => {
             const metricType =
               loadType === "bodyweight"

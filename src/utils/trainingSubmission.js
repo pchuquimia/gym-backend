@@ -1,4 +1,13 @@
 import {
+  getEntryReps,
+  getEntryWeight,
+  getTrainingEntryIssue,
+  getTrainingSetEntries,
+  hasAllTrainingSetEntries,
+  isEntryMarkedDone,
+  parseTrainingNumber,
+} from "./trainingSetData.js";
+import {
   classifyExerciseLoad,
   getTrainingLoadMetrics,
 } from "./trainingLoad.js";
@@ -83,51 +92,65 @@ export const validateTrainingSubmission = ({
     };
   }
 
-  const invalidBodyweightEntry = (Array.isArray(exercises) ? exercises : [])
-    .filter((exercise) => {
-      const loadType = classifyExerciseLoad(exercise);
-      return (
-        loadType === "bodyweight" ||
-        loadType === "assisted" ||
-        exercise?.weightBasis === "additional" ||
-        exercise?.weightBasis === "assistance"
-      );
-    })
-    .flatMap((exercise) => exercise?.sets || [])
-    .flatMap((set) =>
-      Array.isArray(set?.entries) && set.entries.length ? set.entries : [set],
-    )
-    .find((entry) => {
-      if (entry?.done !== true) return false;
-      const rawWeight = entry?.weightKg ?? entry?.weight ?? entry?.kg;
-      const rawReps = entry?.reps ?? entry?.repetitions;
-      const weight = Number(rawWeight);
-      const reps = Number(rawReps);
-      return (
-        rawWeight === null ||
-        rawWeight === undefined ||
-        rawWeight === "" ||
-        !Number.isFinite(weight) ||
-        weight < 0 ||
-        rawReps === null ||
-        rawReps === undefined ||
-        rawReps === "" ||
-        !Number.isFinite(reps) ||
-        reps <= 0
-      );
-    });
-
-  if (invalidBodyweightEntry) {
-    return {
-      ok: false,
-      status: 422,
-      code: "BODYWEIGHT_SET_INCOMPLETE",
-      error:
-        "En fondos y dominadas, registra 0 si usaste solo tu peso corporal y completa las repeticiones",
-    };
+  const normalizedExercises = [];
+  for (const exercise of Array.isArray(exercises) ? exercises : []) {
+    const loadType = classifyExerciseLoad(exercise);
+    const requiresWeight = loadType !== "cardio";
+    const usesBodyweight =
+      ["bodyweight", "assisted"].includes(loadType) ||
+      ["additional", "assistance"].includes(exercise.weightBasis);
+    const sets = [];
+    for (const [index, set] of (exercise.sets || []).entries()) {
+      const entries = [];
+      for (const entry of getTrainingSetEntries(set)) {
+        const done = isEntryMarkedDone(entry, set);
+        const issue = getTrainingEntryIssue(entry, {
+          requiresWeight,
+          completed: done,
+        });
+        if (issue) {
+          const needsWeight =
+            issue === "missing_weight" || issue === "invalid_weight";
+          const label = exercise.exerciseName || exercise.name || "Ejercicio";
+          const code =
+            usesBodyweight && done
+              ? "BODYWEIGHT_SET_INCOMPLETE"
+              : "INVALID_TRAINING_SET";
+          const instruction = needsWeight
+            ? usesBodyweight
+              ? "ingresa la carga o un 0 explícito si no agregaste peso o asistencia"
+              : "ingresa un peso válido"
+            : "ingresa repeticiones mayores que cero";
+          return {
+            ok: false,
+            status: 422,
+            code,
+            error: `${label}, serie ${set.order || index + 1}: ${instruction}.`,
+          };
+        }
+        entries.push({
+          ...entry,
+          weightKg: parseTrainingNumber(getEntryWeight(entry)),
+          reps: parseTrainingNumber(getEntryReps(entry)),
+          done,
+          completedAt: done ? entry.completedAt : null,
+        });
+      }
+      const { weightKg, reps } = entries[0];
+      sets.push({
+        ...set,
+        seriesType: set.seriesType || exercise.seriesType || "serie",
+        weightKg,
+        reps,
+        done:
+          hasAllTrainingSetEntries(set, exercise.seriesType) && entries.every((entry) => entry.done),
+        entries: set.entries?.length ? entries : [],
+      });
+    }
+    normalizedExercises.push({ ...exercise, sets });
   }
 
-  const loadMetrics = getTrainingLoadMetrics(exercises);
+  const loadMetrics = getTrainingLoadMetrics(normalizedExercises);
   if (loadMetrics.recordedSets < 1) {
     return {
       ok: false,
@@ -137,5 +160,10 @@ export const validateTrainingSubmission = ({
     };
   }
 
-  return { ok: true, date: normalizedDate, loadMetrics };
+  return {
+    ok: true,
+    date: normalizedDate,
+    exercises: normalizedExercises,
+    loadMetrics,
+  };
 };

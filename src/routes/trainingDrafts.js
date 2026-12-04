@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { ensureCanAccessOwner, protect } from "../middleware/authMiddleware.js";
 import TrainingDraft from "../models/TrainingDraft.js";
+import Training from "../models/Training.js";
 import { validateTrainingDraftSnapshot } from "../utils/trainingDraft.js";
 
 const router = Router();
@@ -18,6 +19,21 @@ const resolveOwnerId = async (req, value) => {
   return ownerId;
 };
 
+const addExpectedVersion = (filter, value) => {
+  if (value === undefined) return;
+  if (value === null || value === "") {
+    filter.updatedAt = null;
+    return;
+  }
+  const version = new Date(typeof value === "string" ? value : NaN);
+  if (Number.isNaN(version.getTime())) {
+    const error = new Error("La versión del borrador no es válida");
+    error.statusCode = 400;
+    throw error;
+  }
+  filter.updatedAt = version;
+};
+
 router.get("/active", async (req, res, next) => {
   try {
     const ownerId = await resolveOwnerId(req, req.query.ownerId);
@@ -30,6 +46,25 @@ router.get("/active", async (req, res, next) => {
       )
       .lean();
     res.set("Cache-Control", "private, no-store");
+    if (
+      draft &&
+      (await Training.exists({
+        ownerId,
+        $or: [
+          { _id: draft.trainingRequestId, startedBy: req.user.id },
+          {
+            "replacementReceipt.requestId": draft.trainingRequestId,
+            "replacementReceipt.startedById": req.user.id,
+          },
+        ],
+      }))
+    ) {
+      await TrainingDraft.deleteOne({
+        _id: draft._id,
+        trainingRequestId: draft.trainingRequestId,
+      });
+      return res.json({ draft: null });
+    }
     res.json({ draft: draft || null });
   } catch (error) {
     next(error);
@@ -56,25 +91,46 @@ router.put("/active", async (req, res, next) => {
     const routineId = String(snapshot.selectedRoutineId).trim();
     const sessionDate = String(snapshot.sessionDate || "").slice(0, 10);
     const expiresAt = new Date(Date.now() + DRAFT_TTL_MS);
-
-    const draft = await TrainingDraft.findOneAndUpdate(
-      { ownerId, startedById: req.user.id },
-      {
-        $set: {
-          trainingRequestId,
-          routineId,
-          sessionDate,
-          snapshot,
-          expiresAt,
-        },
-      },
-      {
-        new: true,
-        upsert: true,
-        runValidators: true,
-        setDefaultsOnInsert: true,
-      },
-    ).lean();
+    const capturedAt = Number(snapshot.lastUpdate);
+    const filter = { ownerId, startedById: req.user.id };
+    addExpectedVersion(filter, req.body?.expectedUpdatedAt);
+    if (Number.isFinite(capturedAt) && capturedAt > 0) {
+      snapshot.lastUpdate = capturedAt;
+      filter.$or = [
+        { "snapshot.lastUpdate": { $lte: capturedAt } },
+        { "snapshot.lastUpdate": { $exists: false } },
+      ];
+    }
+    const update = {
+      $set: { trainingRequestId, routineId, sessionDate, snapshot, expiresAt },
+    };
+    const options = {
+      new: true,
+      runValidators: true,
+      setDefaultsOnInsert: true,
+    };
+    const canInsert = !req.body?.expectedUpdatedAt;
+    let draft;
+    try {
+      draft = await TrainingDraft.findOneAndUpdate(filter, update, {
+        ...options,
+        upsert: canInsert,
+      }).lean();
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      // A different save may have inserted the draft before this upsert.
+      draft = await TrainingDraft.findOneAndUpdate(
+        filter,
+        update,
+        options,
+      ).lean();
+    }
+    if (!draft) {
+      return res.status(409).json({
+        error: "El borrador de la cuenta cambió",
+        code: "STALE_TRAINING_DRAFT",
+      });
+    }
 
     res.set("Cache-Control", "private, no-store");
     res.json({
@@ -97,7 +153,14 @@ router.delete("/active", async (req, res, next) => {
       req,
       req.body?.ownerId || req.query.ownerId,
     );
-    await TrainingDraft.deleteOne({ ownerId, startedById: req.user.id });
+    const trainingRequestId = String(req.query.trainingRequestId || "").trim();
+    const filter = {
+      ownerId,
+      startedById: req.user.id,
+      ...(trainingRequestId ? { trainingRequestId } : {}),
+    };
+    addExpectedVersion(filter, req.query.expectedUpdatedAt);
+    await TrainingDraft.deleteOne(filter);
     res.status(204).end();
   } catch (error) {
     next(error);

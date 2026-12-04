@@ -1,3 +1,5 @@
+import { parseTrainingNumber } from "./trainingSetData.js";
+
 const WEIGHT_BASES = new Set([
   "legacy",
   "total",
@@ -95,8 +97,8 @@ export const toTrainingWeightConfig = (exercise = {}) => {
 };
 
 export const getEffectiveWeightKg = (weight, config = {}) => {
-  const input = Number(weight || 0);
-  if (!Number.isFinite(input) || input <= 0) return 0;
+  const input = parseTrainingNumber(weight);
+  if (input === null) return 0;
   const basis = normalizeWeightBasis(config.weightBasis);
   if (basis === "per_side") {
     return input * 2 + Math.max(0, Number(config.barWeightKg || 0));

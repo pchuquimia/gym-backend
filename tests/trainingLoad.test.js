@@ -16,11 +16,14 @@ describe("trainingLoad", () => {
   });
 
   test("una serie unilateral solo termina con todas sus entradas", () => {
-    expect(isCompletedSet({ entries: [{ done: true }, { done: false }] })).toBe(
+    const complete = { done: true, weightKg: 20, reps: 10 };
+    expect(
+      isCompletedSet({ entries: [complete, { ...complete, done: false }] }),
+    ).toBe(false);
+    expect(isCompletedSet({ entries: [complete, complete] })).toBe(true);
+    expect(isCompletedSet({ entries: [{ done: true }, complete] })).toBe(false);
+    expect(isCompletedSet({ seriesType: "biserie", entries: [complete] })).toBe(
       false,
-    );
-    expect(isCompletedSet({ entries: [{ done: true }, { done: true }] })).toBe(
-      true,
     );
   });
 
@@ -60,6 +63,25 @@ describe("trainingLoad", () => {
     ]);
 
     expect(metrics.externalKg).toBe(400);
+  });
+
+  test("con cero discos cuenta la barra y nunca la suma a una carga vacía", () => {
+    const metrics = getTrainingLoadMetrics([
+      {
+        loadType: "external",
+        weightBasis: "per_side",
+        barWeightKg: 20,
+        sets: [
+          { entries: [{ done: true, weightKg: 0, reps: 8 }] },
+          { entries: [{ done: true, weightKg: null, reps: 8 }] },
+        ],
+      },
+    ]);
+    expect(metrics).toMatchObject({
+      externalKg: 160,
+      recordedSets: 2,
+      completedSets: 1,
+    });
   });
 
   test("calcula tonelaje por cantidad de mancuernas", () => {

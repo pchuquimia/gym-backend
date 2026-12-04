@@ -19,6 +19,35 @@ const training = ({ id, date, weight = 80, reps = 8, volume = 1000 }) => ({
 });
 
 describe("trainingIntelligence", () => {
+  test("separa la tendencia y la comparación semanal por modalidad", () => {
+    const dates = ["2026-08-17", "2026-08-18", "2026-08-19", "2026-08-24", "2026-08-25", "2026-08-26"];
+    const trainings = dates.map((date, index) => {
+      const item = training({ id: String(index), date, weight: index < 3 ? 60 : 30 });
+      if (index >= 3) item.exercises[0].movementMode = "unilateral";
+      return item;
+    });
+    const { advanced } = buildTrainingIntelligence(trainings, {
+      advanced: true, context: { today: dates.at(-1) },
+    });
+    expect(advanced.exerciseProgression.items).toHaveLength(2);
+    for (const mode of ["bilateral", "unilateral"]) {
+      expect(advanced.exerciseProgression.items.find((item) => item.movementMode === mode))
+        .toMatchObject({ exerciseId: "bench-press", comparableSessionCount: 3, changePercent: null });
+    }
+    expect(advanced.periodComparison.metrics.strength.available).toBe(false);
+  });
+
+  test.each(["pendiente", "ausente"])("excluye toda la biserie con una entrada %s", (scenario) => {
+    const item = training({ id: "partial", date: "2026-08-17", volume: 440 });
+    const entries = [{ weightKg: 55, reps: 8, done: true }];
+    if (scenario === "pendiente") entries.push({ weightKg: 35, reps: 12, done: false });
+    Object.assign(item.exercises[0], { seriesType: "biserie", sets: [{ entries }] });
+    const result = buildTrainingIntelligence([item], { advanced: true, context: { today: item.date } });
+    expect(result.totals).toMatchObject({ volume: 0, sets: 0 });
+    expect(result.dataset.setEntries).toBe(0);
+    expect(result.advanced.exerciseProgression.items).toHaveLength(0);
+  });
+
   test("combina check-in, carga y plan en una recomendacion explicable", () => {
     const trainings = [
       training({ id: "t1", date: "2026-07-18", volume: 800 }),

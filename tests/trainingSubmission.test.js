@@ -105,6 +105,54 @@ describe("training submission", () => {
     expect(result.loadMetrics.recordedSets).toBe(1);
   });
 
+  test.each([
+    { weightKg: null, reps: 8, done: true },
+    { weightKg: 20, reps: null, done: true },
+    { weightKg: "abc", reps: 8, done: false },
+    { weightKg: 20, reps: 0, done: true },
+  ])(
+    "rechaza una marca o valor inválido en una serie de fuerza (%o)",
+    (entry) => {
+      expect(
+        validateTrainingSubmission({
+          date: "2026-08-18",
+          exercises: [{ loadType: "external", sets: [{ entries: [entry] }] }],
+        }),
+      ).toMatchObject({ ok: false, code: "INVALID_TRAINING_SET", status: 422 });
+    },
+  );
+
+  test("normaliza una coma decimal y conserva los datos de una biserie parcial", () => {
+    const result = validateTrainingSubmission({
+      date: "2026-08-18",
+      exercises: [
+        {
+          loadType: "external",
+          sets: [
+            {
+              seriesType: "biserie",
+              entries: [
+                { kg: "17,5", reps: "8", done: true },
+                { kg: 15, done: false },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      loadMetrics: { recordedSets: 1, completedSets: 0, recordedKg: 0 },
+    });
+    expect(result.exercises[0].sets[0]).toMatchObject({
+      done: false,
+      entries: [
+        { weightKg: 17.5, reps: 8, done: true },
+        { weightKg: 15, reps: null, done: false },
+      ],
+    });
+  });
+
   test("acepta cero como carga adicional cuando se usa peso corporal", () => {
     const result = validateTrainingSubmission({
       date: "2026-09-14",

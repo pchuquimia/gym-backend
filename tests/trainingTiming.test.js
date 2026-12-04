@@ -62,4 +62,32 @@ describe("training timing", () => {
       preparationSeconds: 260,
     });
   });
+
+  it("limita el trabajo al tiempo disponible en la sesión y en cada ejercicio", () => {
+    const events = [
+      { type: "session_start", at: at(0) },
+      { type: "exercise_selected", exerciseId: "press", at: at(0) },
+      { type: "set_complete", exerciseId: "press", workSeconds: 40, at: at(10) },
+      { type: "rest_start", at: at(10) },
+      { type: "rest_end", at: at(60) },
+      { type: "session_end", at: at(60) },
+    ];
+    const summary = calculateTimingSummary(events);
+    const expected = { durationSeconds: 60, workSeconds: 10, restSeconds: 50, preparationSeconds: 0 };
+    expect(summary).toMatchObject(expected);
+    expect(summary.exerciseDurations).toEqual([{ exerciseId: "press", ...expected }]);
+  });
+
+  it("limita los ejercicios sin intervalos propios al tiempo disponible sin asignar", () => {
+    const summary = calculateTimingSummary([
+      { type: "session_start", at: at(0) },
+      { type: "set_complete", exerciseId: "press", workSeconds: 40, at: at(5) },
+      { type: "set_complete", exerciseId: "remo", workSeconds: 40, at: at(10) },
+      { type: "rest_start", at: at(10) },
+      { type: "session_end", at: at(60) },
+    ]);
+    expect(summary.workSeconds).toBe(10);
+    expect(summary.exerciseDurations.reduce((sum, exercise) => sum + exercise.workSeconds, 0)).toBe(10);
+  });
+
 });

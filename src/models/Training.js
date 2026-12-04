@@ -75,6 +75,7 @@ const ExerciseSchema = new mongoose.Schema(
       enum: ["normal", "first", "early", "fatigued", "extra"],
       default: "normal",
     },
+    supportsUnilateral: Boolean,
     movementMode: {
       type: String,
       enum: ["bilateral", "unilateral"],
@@ -86,6 +87,12 @@ const ExerciseSchema = new mongoose.Schema(
       default: "serie",
     },
     setupNote: { type: String, trim: true, maxlength: 240, default: "" },
+    plannedSetCount: {
+      type: Number,
+      min: 0,
+      max: 1000,
+      validate: Number.isInteger,
+    },
     sets: [SetSchema],
   },
   { _id: false },
@@ -147,7 +154,12 @@ const TrainingSchema = new mongoose.Schema(
     },
     date: isoDateKey(),
     durationSeconds: { type: Number, min: 0, max: 86400, default: 0 },
-    durationOverrideSeconds: { type: Number, min: 0, max: 86400, default: null },
+    durationOverrideSeconds: {
+      type: Number,
+      min: 0,
+      max: 86400,
+      default: null,
+    },
     workSeconds: { type: Number, min: 0, default: null },
     restSeconds: { type: Number, min: 0, default: null },
     preparationSeconds: { type: Number, min: 0, default: null },
@@ -157,6 +169,12 @@ const TrainingSchema = new mongoose.Schema(
       validate: maxArrayLength(1000, "El historial de tiempos"),
     },
     exerciseDurations: [ExerciseDurationSchema],
+    plannedSetCount: {
+      type: Number,
+      min: 0,
+      max: 100_000,
+      validate: Number.isInteger,
+    },
     totalVolume: { type: Number, min: 0, default: 0 },
     volumeBreakdown: {
       recordedSets: { type: Number, default: 0 },
@@ -175,6 +193,14 @@ const TrainingSchema = new mongoose.Schema(
     routineId: { type: String, default: null },
     routineName: { type: String, default: "" },
     registrationKey: { type: String, default: undefined },
+    replacementReceipt: {
+      requestId: { type: String, default: undefined },
+      startedById: { type: String, default: undefined },
+    },
+    editReceipt: {
+      requestId: { type: String, default: undefined },
+      startedById: { type: String, default: undefined },
+    },
     trainingPlanId: { type: String, default: null, index: true },
     trainingPlanSlotId: { type: String, default: null, index: true },
     scheduleOverride: {
@@ -213,6 +239,7 @@ const TrainingSchema = new mongoose.Schema(
 TrainingSchema.index({ date: -1 });
 TrainingSchema.index({ ownerId: 1, date: -1 });
 TrainingSchema.index({ ownerId: 1, date: -1, _id: -1 });
+TrainingSchema.index({ "replacementReceipt.requestId": 1 }, { sparse: true });
 TrainingSchema.index(
   { registrationKey: 1 },
   { unique: true, sparse: true, name: "unique_training_registration" },
