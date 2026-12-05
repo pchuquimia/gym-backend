@@ -29,11 +29,11 @@ export const DEFAULT_INTAKE_QUESTIONS = [
   },
   {
     key: "weekly_availability",
-    label: "¿Qué días y horarios puedes reservar realmente para entrenar?",
-    type: "long_text",
+    label: "¿Cuántos días por semana puedes entrenar de forma constante?",
+    type: "single_choice",
     required: true,
     enabled: true,
-    options: [],
+    options: ["1 día", "2 días", "3 días", "4 días", "5 días o más", "Aún no lo sé"],
   },
   {
     key: "session_duration",
@@ -51,11 +51,19 @@ export const DEFAULT_INTAKE_QUESTIONS = [
   },
   {
     key: "equipment",
-    label: "¿Dónde entrenarás y qué equipamiento tendrás disponible?",
-    type: "long_text",
+    label: "¿Dónde tienes pensado entrenar?",
+    type: "single_choice",
     required: true,
     enabled: true,
-    options: [],
+    options: ["En un gimnasio", "En casa", "Al aire libre", "En varios lugares", "Aún no lo sé"],
+  },
+  {
+    key: "home_equipment",
+    label: "¿Con qué puedes entrenar en casa?",
+    type: "multiple_choice",
+    required: false,
+    enabled: true,
+    options: ["Con mi peso corporal", "Mancuernas", "Bandas elásticas", "Otro equipo", "Aún no lo sé"],
   },
   {
     key: "injuries",
@@ -229,15 +237,62 @@ const uniqueStringsOrFallback = (value, allowed, fallback) => {
   return normalized.length ? normalized : [...fallback];
 };
 
+const defaultTrainingLocation = DEFAULT_INTAKE_QUESTIONS.find(
+  (question) => question.key === "equipment",
+);
+const oldEquipmentLabels = new Set([
+  "¿Dónde entrenarás y qué equipamiento tendrás disponible?",
+  "¿Dónde entrenarás y qué equipamiento tienes disponible?",
+]);
+
+const defaultWeeklyAvailability = DEFAULT_INTAKE_QUESTIONS.find(
+  (question) => question.key === "weekly_availability",
+);
+const homeEquipmentQuestion = DEFAULT_INTAKE_QUESTIONS.find(
+  (question) => question.key === "home_equipment",
+);
+const homeEquipmentCondition = { key: "equipment", value: "En casa" };
+
 export const normalizeIntakeQuestions = (value) => {
   const source = isLegacyDefaultIntake(value)
     ? DEFAULT_INTAKE_QUESTIONS
     : Array.isArray(value)
       ? value
       : DEFAULT_INTAKE_QUESTIONS;
-  return source
+  const hasHomeEquipment = source.some((question) => question?.key === "home_equipment");
+  const questions = source.flatMap((question) =>
+    !hasHomeEquipment && source.length < 30 &&
+    question?.key === "equipment" && question.type === "long_text" &&
+    oldEquipmentLabels.has(question.label)
+      ? [question, homeEquipmentQuestion]
+      : [question],
+  );
+  return questions
     .slice(0, 30)
-    .map((question, index) => {
+    .map((storedQuestion, index) => {
+      let question =
+        storedQuestion?.key === "equipment" &&
+        storedQuestion.type === "long_text" &&
+        oldEquipmentLabels.has(storedQuestion.label)
+          ? {
+              ...storedQuestion,
+              label: defaultTrainingLocation.label,
+              type: defaultTrainingLocation.type,
+              options: defaultTrainingLocation.options,
+            }
+          : storedQuestion;
+      if (
+        question?.key === "weekly_availability" &&
+        question.type === "long_text" &&
+        question.label === "¿Qué días y horarios puedes reservar realmente para entrenar?"
+      ) {
+        question = {
+          ...question,
+          label: defaultWeeklyAvailability.label,
+          type: defaultWeeklyAvailability.type,
+          options: defaultWeeklyAvailability.options,
+        };
+      }
       const type = QUESTION_TYPES.includes(question?.type)
         ? question.type
         : "long_text";
@@ -258,6 +313,7 @@ export const normalizeIntakeQuestions = (value) => {
         required: bool(question?.required, false),
         enabled: bool(question?.enabled, true),
         options,
+        ...(question?.key === "home_equipment" && { visibleWhen: homeEquipmentCondition }),
         detailPrompt:
           type === "yes_no"
             ? String(question?.detailPrompt || "")

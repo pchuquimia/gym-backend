@@ -1,3 +1,4 @@
+import { isPersonalTrackingSchedule } from "../utils/personalTracking.js";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { body, validationResult } from "express-validator";
@@ -306,6 +307,10 @@ router.patch(
       .optional()
       .custom((value) => typeof value === "boolean")
       .withMessage("Preferencia de registro de agua inválida"),
+    body("personalTrackingSchedule")
+      .optional()
+      .custom(isPersonalTrackingSchedule)
+      .withMessage("Frecuencia de bienestar y progreso inválida"),
     body("units")
       .optional()
       .isIn(["metric", "imperial"])

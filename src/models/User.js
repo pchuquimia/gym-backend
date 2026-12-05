@@ -203,6 +203,11 @@ const UserSchema = new mongoose.Schema(
       calories: { type: Number, default: 2500 },
       hydrationGoalMl: { type: Number, min: 500, max: 6000, default: 2500 },
       hydrationTrackingEnabled: { type: Boolean, default: false },
+      personalTrackingSchedule: {
+        weight: { type: Number, enum: [0, 1, 7, 14, 30], default: 0 },
+        photos: { type: Number, enum: [0, 1, 7, 14, 30], default: 0 },
+        measurements: { type: Number, enum: [0, 1, 7, 14, 30], default: 0 },
+      },
       healthNotes: { type: String, trim: true, maxlength: 500, default: "" },
       units: { type: String, enum: ["metric", "imperial"], default: "metric" },
       language: { type: String, enum: ["es", "en"], default: "es" },

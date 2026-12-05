@@ -1,3 +1,4 @@
+import { buildPersonalTrackingMissions } from "../utils/personalTracking.js";
 import { Router } from "express";
 import {
   getAccessibleOwnerFilter,
@@ -56,6 +57,10 @@ const normalizePreference = (preference, userId) => ({
 });
 
 const loadDashboardCore = async ({ req, res, ownerId, today }) => {
+  const personalTracking = ownerId === req.user.id &&
+    (req.user.role === "Admin" ||
+      (req.user.role === "Cliente" && !req.user.assignedTrainerId &&
+        req.user.trainingMode !== "coach_managed"));
   const [
     activePlan,
     scheduledPlan,
@@ -107,18 +112,15 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
           .select("profile security +googleSubject +facebookSubject")
           .lean(),
         AthleteCheckIn.findOne({ athleteId: ownerId, dateKey: today }).lean(),
-        Photo.find({
-          ownerId,
-          date: today,
-          type: { $ne: "profile" },
-          visibility: "coach",
-        })
-          .select("view date")
-          .lean(),
-        AthleteMeasurement.findOne({
-          athleteId: ownerId,
-          dateKey: today,
-        }).lean(),
+        personalTracking
+          ? Photo.find({ ownerId, date: { $lte: today }, type: { $ne: "profile" } })
+              .sort({ date: -1 }).limit(1).select("date").lean()
+          : Photo.find({ ownerId, date: today, type: { $ne: "profile" }, visibility: "coach" })
+              .select("view date").lean(),
+        personalTracking
+          ? AthleteMeasurement.findOne({ athleteId: ownerId, dateKey: { $lte: today } })
+              .sort({ dateKey: -1 }).select("dateKey").lean()
+          : AthleteMeasurement.findOne({ athleteId: ownerId, dateKey: today }).lean(),
         req.user.assignedTrainerId
           ? CoachWorkflowSettings.findOne({
               coachId: String(req.user.assignedTrainerId),
@@ -165,8 +167,20 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
         : draftPlan
           ? { status: "draft", name: draftPlan.name }
           : { status: "awaiting_plan" },
-    followUp: trackingPlan
+    followUp: personalTracking
       ? {
+          policy: null,
+          missions: buildPersonalTrackingMissions({
+            schedule: profileUser?.profile?.personalTrackingSchedule,
+            today,
+            latestDates: {
+              weight: weighIns.find((entry) => entry.dateKey <= today)?.dateKey,
+              photos: todayPhotos[0]?.date,
+              measurements: todayMeasurement?.dateKey,
+            },
+          }),
+        }
+      : trackingPlan ? {
           policy: trackingPolicy,
           missions: buildTrackingMissions({
             plan: trackingPlan,

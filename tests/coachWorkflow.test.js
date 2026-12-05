@@ -44,7 +44,7 @@ describe("coach workflow", () => {
     );
     const injuries = questions.find((question) => question.key === "injuries");
 
-    expect(questions).toHaveLength(12);
+    expect(questions).toHaveLength(13);
     expect(recentTraining).toEqual(
       expect.objectContaining({
         type: "yes_no",
@@ -94,13 +94,36 @@ describe("coach workflow", () => {
       },
     ];
 
-    expect(normalizeIntakeQuestions(legacy)).toHaveLength(12);
+    expect(normalizeIntakeQuestions(legacy)).toHaveLength(13);
     expect(
       normalizeIntakeQuestions([
         { ...legacy[0], label: "Pregunta personalizada" },
         ...legacy.slice(1),
       ]),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
+  });
+
+  test("reemplaza la pregunta base de equipamiento y conserva la configuración del coach", () => {
+    const oldQuestion = {
+      key: "equipment",
+      label: "¿Dónde entrenarás y qué equipamiento tendrás disponible?",
+      type: "long_text",
+      required: false,
+      enabled: false,
+    };
+
+    expect(normalizeIntakeQuestions([oldQuestion])).toEqual([
+      expect.objectContaining({
+        label: "¿Dónde tienes pensado entrenar?",
+        type: "single_choice",
+        options: expect.arrayContaining(["En un gimnasio", "Aún no lo sé"]),
+        required: false,
+        enabled: false,
+      }),
+      expect.objectContaining({ key: "home_equipment", visibleWhen: { key: "equipment", value: "En casa" } }),
+    ]);
+    expect(normalizeIntakeQuestions([{ ...oldQuestion, label: "¿En qué gimnasio entrenas?" }]))
+      .toEqual([expect.objectContaining({ label: "¿En qué gimnasio entrenas?", type: "long_text" })]);
   });
 
   test("el plan puede heredar o reemplazar el protocolo del coach", () => {

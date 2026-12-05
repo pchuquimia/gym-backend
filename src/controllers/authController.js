@@ -1218,6 +1218,7 @@ const updateProfile = asyncHandler(async (req, res) => {
     "weeklyFrequency",
     "calories",
     "hydrationTrackingEnabled",
+    "personalTrackingSchedule",
     "units",
     "language",
     "privacy",
@@ -1299,7 +1300,10 @@ const completeOnboarding = asyncHandler(async (req, res) => {
         (answer) => [String(answer?.key || ""), answer?.value],
       ),
     );
-    const missingQuestion = questions.find((question) => {
+    const visibleQuestions = questions.filter(({ visibleWhen }) =>
+      !visibleWhen || submittedAnswers.get(visibleWhen.key) === visibleWhen.value,
+    );
+    const missingQuestion = visibleQuestions.find((question) => {
       if (!question.required) return false;
       const value = submittedAnswers.get(question.key);
       return Array.isArray(value)
@@ -1312,7 +1316,7 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       error.code = "INTAKE_REQUIRED_ANSWER";
       throw error;
     }
-    const missingDetail = questions.find((question) => {
+    const missingDetail = visibleQuestions.find((question) => {
       if (question.type !== "yes_no" || !question.detailRequired) return false;
       const value = String(submittedAnswers.get(question.key) ?? "").trim();
       return /^sí\s*:?$/i.test(value);
@@ -1325,7 +1329,7 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       error.code = "INTAKE_REQUIRED_DETAIL";
       throw error;
     }
-    intakeAnswers = questions.map((question) => {
+    intakeAnswers = visibleQuestions.map((question) => {
       const raw = submittedAnswers.get(question.key);
       const value = Array.isArray(raw)
         ? raw

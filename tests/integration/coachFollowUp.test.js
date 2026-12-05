@@ -344,3 +344,57 @@ test("las tarjetas del coach reciben el total real aunque la ficha limite el his
   });
   expect(result.body.followUpRecords.weights[0].dateKey).toBe("2026-10-18");
 });
+
+test("el alumno independiente guarda frecuencias y el dashboard usa sus últimos registros", async () => {
+  await User.findByIdAndUpdate(athlete.id, {
+    $set: { assignedTrainerId: null, trainingMode: "independent" },
+  });
+  const schedule = { weight: 7, photos: 14, measurements: 0 };
+  const saved = await request(app)
+    .patch("/api/auth/profile")
+    .set("Authorization", token(athlete))
+    .send({ personalTrackingSchedule: schedule });
+  expect(saved.status).toBe(200);
+  expect(saved.body.profile.personalTrackingSchedule).toEqual(schedule);
+
+  const first = await dashboard();
+  expect(first.body.followUp.missions).toEqual([
+    expect.objectContaining({ type: "weight", personal: true, dueToday: true, completed: false }),
+    expect.objectContaining({ type: "photos", personal: true, dueToday: true, completed: false }),
+  ]);
+
+  await WeightEntry.create({ ownerId: athlete.id, recordedBy: athlete.id, dateKey: today, weightKg: 72 });
+  const next = await dashboard("2026-10-30");
+  expect(next.body.followUp.missions).toContainEqual(
+    expect.objectContaining({ type: "weight", dueToday: false, nextDueDate: "2026-11-05" }),
+  );
+
+  const invalid = await request(app)
+    .patch("/api/auth/profile")
+    .set("Authorization", token(athlete))
+    .send({ personalTrackingSchedule: { ...schedule, weight: 999 } });
+  expect(invalid.status).toBe(400);
+});
+
+test("el administrador tiene seguimiento propio y conserva el del alumno al cambiar de cuenta", async () => {
+  await User.findByIdAndUpdate(coach.id, { $set: { role: "Admin" } });
+  const saved = await request(app)
+    .patch("/api/auth/profile")
+    .set("Authorization", token(coach))
+    .send({ personalTrackingSchedule: { weight: 7, photos: 0, measurements: 0 } });
+  expect(saved.status).toBe(200);
+  const personal = await request(app)
+    .get(`/api/dashboard/bootstrap/core?today=${today}`)
+    .set("Authorization", token(coach));
+  expect(personal.status).toBe(200);
+  expect(personal.body.followUp.missions).toEqual([
+    expect.objectContaining({ id: "personal-weight", personal: true, dueToday: true }),
+  ]);
+
+  const student = await request(app)
+    .get(`/api/dashboard/bootstrap/core?today=${today}&athleteId=${athlete.id}`)
+    .set("Authorization", token(coach));
+  expect(student.status).toBe(200);
+  expect(student.body.ownerId).toBe(athlete.id);
+  expect(student.body.followUp.missions).not.toContainEqual(expect.objectContaining({ personal: true }));
+});
