@@ -580,10 +580,10 @@ router.put("/workflow-settings", async (req, res, next) => {
     if (!intakeQuestions.length) {
       return res.status(400).json({ error: "Agrega al menos una pregunta" });
     }
-    if (!intakeQuestions.some((question) => question.enabled)) {
+    if (!intakeQuestions.some((question) => question.enabled && !question.visibleWhen)) {
       return res
         .status(400)
-        .json({ error: "Activa al menos una pregunta para el alumno" });
+        .json({ error: "Activa al menos una pregunta que puedan responder todos los alumnos" });
     }
     if (
       new Set(intakeQuestions.map((question) => question.key)).size !==

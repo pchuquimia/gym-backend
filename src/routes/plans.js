@@ -391,9 +391,16 @@ router.patch("/:id/status", async (req, res, next) => {
     const plan = await TrainingPlan.findOne({
       _id: req.params.id,
       athleteId: req.user.id,
-      coachId: null,
     });
     if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
+    if (
+      plan.coachId ||
+      (req.user.role === "Cliente" && req.user.trainingMode === "coach_managed")
+    ) {
+      return res.status(403).json({
+        error: "Solo puedes cambiar el estado de una planificación personal",
+      });
+    }
     const allowedTransitions = {
       draft: ["active", "cancelled"],
       scheduled: ["active", "paused", "cancelled"],

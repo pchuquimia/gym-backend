@@ -161,6 +161,7 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
       : scheduledPlan
         ? {
             status: "scheduled",
+            id: String(scheduledPlan._id),
             name: scheduledPlan.name,
             startDate: scheduledPlan.startDate,
           }

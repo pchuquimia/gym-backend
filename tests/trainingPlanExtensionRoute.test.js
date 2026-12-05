@@ -1,6 +1,7 @@
 import { jest } from "@jest/globals";
 import express from "express";
 import request from "supertest";
+import TrainingPlan from "../src/models/TrainingPlan.js";
 import { calculatePlanExtension } from "../src/utils/trainingPlanExtension.js";
 
 const source = {
@@ -41,6 +42,28 @@ app.use(express.json());
 app.use("/api/plans", plansRouter);
 app.use((error, _req, res, _next) => {
   res.status(error.status || 500).json({ error: error.message });
+});
+
+test("un atleta puede consultar un plan de su antiguo coach, pero no activarlo", async () => {
+  const findOne = jest.spyOn(TrainingPlan, "findOne").mockResolvedValue({
+    ...source,
+    status: "paused",
+    coachId: "former-coach",
+  });
+  try {
+    const response = await request(app)
+      .patch("/api/plans/plan-original/status")
+      .send({ status: "active" });
+
+    expect(findOne).toHaveBeenCalledWith({
+      _id: source._id,
+      athleteId: source.athleteId,
+    });
+    expect(response.status).toBe(403);
+    expect(response.body.error).toMatch(/planificación personal/);
+  } finally {
+    findOne.mockRestore();
+  }
 });
 
 describe("contrato HTTP de extensión de planificación", () => {

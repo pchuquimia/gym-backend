@@ -398,3 +398,21 @@ test("el administrador tiene seguimiento propio y conserva el del alumno al camb
   expect(student.body.ownerId).toBe(athlete.id);
   expect(student.body.followUp.missions).not.toContainEqual(expect.objectContaining({ personal: true }));
 });
+
+test("rechaza una evaluación que solo tiene preguntas condicionales", async () => {
+  const response = await request(app)
+    .put("/api/coach/workflow-settings")
+    .set("Authorization", token(coach))
+    .send({
+      intakeQuestions: [{
+        key: "home_equipment",
+        label: "¿Con qué puedes entrenar en casa?",
+        type: "multiple_choice",
+        options: ["Mancuernas", "Bandas"],
+        enabled: true,
+      }],
+      followUp: policy(),
+    });
+  expect(response.status).toBe(400);
+  expect(response.body.error).toMatch(/todos los alumnos/);
+});
