@@ -207,8 +207,16 @@ router.get("/day", async (req, res, next) => {
     const selectedDate = dateKey(req.query.dateKey || today);
     const scope = await resolveScope(req, req.query.athleteId);
     const data = await getDay(scope, selectedDate);
+    const nextPlan =
+      scope && !data.plan && selectedDate === today
+        ? await NutritionPlan.findOne({ ...scope, startsOn: { $gt: today } })
+            .sort({ startsOn: 1 })
+            .select("startsOn -_id")
+            .lean()
+        : null;
     res.json({
       ...data,
+      nextPlanStartsOn: nextPlan?.startsOn ?? null,
       dateKey: selectedDate,
       today,
       canComplete:

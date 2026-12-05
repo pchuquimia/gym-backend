@@ -167,6 +167,16 @@ test("scheduled plans do not replace today's meals prematurely", async () => {
   ).toBe("Dieta de mañana");
 });
 
+test("today exposes the next assigned start date without making future meals completable", async () => {
+  expect((await day(athlete).expect(200)).body.nextPlanStartsOn).toBeNull();
+  await create(coach, { ...payload(), startsOn: nextDay() }).expect(201);
+  expect((await day(athlete).expect(200)).body).toMatchObject({
+    plan: null,
+    nextPlanStartsOn: nextDay(),
+    canComplete: false,
+  });
+});
+
 test("only the linked coach can author plans, and only the athlete records completion", async () => {
   const plan = (await create(coach, payload()).expect(201)).body.plan;
   await create(athlete, payload()).expect(403);

@@ -29,7 +29,6 @@ import {
   getExerciseLanguage,
   localizeExerciseReferences,
 } from "../utils/exerciseLocalization.js";
-import { hasPremiumFeature, PREMIUM_FEATURES } from "../utils/subscription.js";
 import { isEmailConfigured } from "../config/email.js";
 import { syncTrainingPlanLifecycle } from "../utils/trainingPlanLifecycle.js";
 import { createSingleFlight } from "../utils/singleFlight.js";
@@ -271,7 +270,7 @@ const loadDashboardActivity = async ({
   };
 };
 
-const loadDashboardAnalytics = async ({ res, ownerId, today, advanced }) => {
+const loadDashboardAnalytics = async ({ res, ownerId, today }) => {
   const [dailyMetrics, intelligenceResult] = await measureDatabase(
     res,
     () =>
@@ -280,11 +279,9 @@ const loadDashboardAnalytics = async ({ res, ownerId, today, advanced }) => {
           .sort({ dateKey: -1 })
           .limit(120)
           .lean(),
-        advanced
-          ? getAthleteIntelligence({ ownerId, advanced, today })
-          : Promise.resolve({ data: null, source: "disabled" }),
+        getAthleteIntelligence({ ownerId, advanced: true, today }),
       ]),
-    { operations: 1 + (advanced ? 1 : 0) },
+    { operations: 2 },
   );
   return {
     payload: {
@@ -324,14 +321,11 @@ const serveDashboardSection = async (req, res, next, section) => {
     const today = String(
       req.query.today || new Date().toISOString().slice(0, 10),
     );
-    const advanced =
-      hasPremiumFeature(req.user, PREMIUM_FEATURES.LOAD_RECOVERY) &&
-      hasPremiumFeature(req.user, PREMIUM_FEATURES.EXERCISE_PROGRESSION);
     const language = getExerciseLanguage(req);
     const cacheNamespace = `dashboard:${ownerId}`;
     let cacheVersion = await getCacheVersion(cacheNamespace);
     const buildCacheKey = () =>
-      `${cacheNamespace}:v${cacheVersion}:${req.user.id}:${advanced ? "advanced" : "basic"}:${language}:${today}:${section}`;
+      `${cacheNamespace}:v${cacheVersion}:${req.user.id}:advanced:${language}:${today}:${section}`;
     let cacheKey = buildCacheKey();
     const cached = await getCache(cacheKey);
     if (cached) {
@@ -377,7 +371,6 @@ const serveDashboardSection = async (req, res, next, section) => {
             res,
             ownerId,
             today,
-            advanced,
           });
         } else if (section === "history") {
           builtResult = await loadDashboardHistory({
@@ -396,7 +389,7 @@ const serveDashboardSection = async (req, res, next, section) => {
               ownerId,
             }),
             loadDashboardHistory({ req, res, ownerFilter, ownerId }),
-            loadDashboardAnalytics({ res, ownerId, today, advanced }),
+            loadDashboardAnalytics({ res, ownerId, today }),
           ]);
           builtResult = {
             payload: {

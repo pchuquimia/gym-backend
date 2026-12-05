@@ -106,6 +106,27 @@ beforeEach(async () => {
   });
 });
 
+test("datos, check-in y cartera funcionan sin suscripción y respetan los permisos", async () => {
+  const independent = await User.create({
+    name: "Atleta independiente",
+    email: `${crypto.randomUUID()}@example.invalid`,
+    password: crypto.randomBytes(32).toString("hex"),
+    activeSessions: [{ sessionId: "follow-up-test" }],
+  });
+  const as = (user, path) =>
+    request(app).get(path).set("Authorization", token(user));
+  for (const user of [athlete, independent]) {
+    const analytics = await as(user, `/api/analytics/intelligence?today=${today}`).expect(200);
+    expect(analytics.body.advanced).toMatchObject({ available: true, requiresPremium: false });
+    await as(user, "/api/check-ins/latest").expect(200);
+  }
+  const dashboard = await as(independent, `/api/dashboard/bootstrap/analytics?today=${today}`).expect(200);
+  expect(dashboard.body.intelligence.advanced.available).toBe(true);
+  await as(coach, "/api/coach/portfolio").expect(200);
+  await as(independent, "/api/coach/portfolio").expect(403);
+  await as(independent, "/api/billing/me").expect(404);
+});
+
 test("el dashboard respeta las tareas del coach y actualiza la respuesta en caché al editarlas", async () => {
   await saveWorkflow(
     policy({

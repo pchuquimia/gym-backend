@@ -6,7 +6,6 @@ import {
   dateKey,
   shiftDateKey,
 } from "../utils/coachPremium.js";
-import { hasPremiumFeature, PREMIUM_FEATURES } from "../utils/subscription.js";
 import { enqueueAthleteMetricRefresh } from "../services/metricRefreshQueue.js";
 import { refreshAthleteDailyMetric } from "../services/athleteMetricsService.js";
 import CoachNotification from "../models/CoachNotification.js";
@@ -26,18 +25,6 @@ const PAIN_AREAS = new Set([
 ]);
 
 router.use(protect);
-router.use((req, _res, next) => {
-  if (
-    req.user.trainingMode === "coach_managed" ||
-    hasPremiumFeature(req.user, PREMIUM_FEATURES.DAILY_CHECKIN)
-  ) {
-    return next();
-  }
-  const error = new Error("Esta funcionalidad requiere un plan premium");
-  error.statusCode = 403;
-  error.code = "PREMIUM_FEATURE_REQUIRED";
-  return next(error);
-});
 
 const requestedAthleteId = (req) =>
   String(req.query.athleteId || req.body.athleteId || req.user.id).trim();

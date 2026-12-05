@@ -216,6 +216,7 @@ test("retries and simultaneous sends do not duplicate a message", async () => {
 test("detaching an athlete revokes cached-session access in both directions", async () => {
   await send(coach, athlete).expect(201);
   await inbox(athlete).expect(200);
+  expect((await notifications(athlete).expect(200)).body.unread).toBe(1);
   await User.updateOne(
     { _id: athlete.id },
     { $set: { assignedTrainerId: null, trainingMode: "independent" } },
@@ -224,6 +225,18 @@ test("detaching an athlete revokes cached-session access in both directions", as
   await thread(athlete, coach).expect(403);
   await send(athlete, coach).expect(403);
   expect((await inbox(athlete).expect(200)).body.conversations).toEqual([]);
+  expect((await notifications(athlete).expect(200)).body).toEqual({
+    notifications: [],
+    unread: 0,
+  });
+  await User.updateOne(
+    { _id: athlete.id },
+    { $set: { assignedTrainerId: outsider.id } },
+  );
+  await send(outsider, athlete).expect(201);
+  const current = (await notifications(athlete).expect(200)).body;
+  expect(current.unread).toBe(1);
+  expect(current.notifications.map(({ peerId }) => peerId)).toEqual([outsider.id]);
 });
 
 test("inactive peers and demoted coaches cannot access conversations", async () => {

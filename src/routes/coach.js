@@ -3,7 +3,6 @@ import { Router } from "express";
 import {
   authorizeRoles,
   protect,
-  requireFeature,
 } from "../middleware/authMiddleware.js";
 import Routine from "../models/Routine.js";
 import TrainingPlan from "../models/TrainingPlan.js";
@@ -38,7 +37,6 @@ import {
   dateKey,
   shiftDateKey,
 } from "../utils/coachPremium.js";
-import { PREMIUM_FEATURES } from "../utils/subscription.js";
 import { persistPlanStatus } from "../services/trainingPlanTransactionService.js";
 import {
   canonicalCoachCode,
@@ -684,7 +682,6 @@ router.post("/notifications/read", async (req, res, next) => {
 
 router.get(
   "/portfolio",
-  requireFeature(PREMIUM_FEATURES.COACH_PORTFOLIO),
   async (req, res, next) => {
     let ownedBuild = null;
     try {
@@ -1069,7 +1066,6 @@ router.get(
 
 router.get(
   "/athletes/:athleteId/weekly-report",
-  requireFeature(PREMIUM_FEATURES.WEEKLY_REPORTS),
   async (req, res, next) => {
     try {
       const athlete = await getAthlete(req.user.id, req.params.athleteId);
@@ -1112,7 +1108,6 @@ router.get(
 
 router.post(
   "/athletes/:athleteId/plan-draft",
-  requireFeature(PREMIUM_FEATURES.ASSISTED_PLANS),
   async (req, res, next) => {
     try {
       const athlete = await getAthlete(req.user.id, req.params.athleteId);
