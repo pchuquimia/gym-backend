@@ -44,6 +44,42 @@ app.use((error, _req, res, _next) => {
   res.status(error.status || 500).json({ error: error.message });
 });
 
+test("la creación rápida devuelve el mismo plan al reintentar con el mismo identificador", async () => {
+  const documents = new Map();
+  const findOne = jest.spyOn(TrainingPlan, "findOne").mockImplementation(async (filter) =>
+    documents.get(filter._id) || null,
+  );
+  const create = jest.spyOn(TrainingPlan, "create").mockImplementation(async (plan) => {
+    documents.set(plan._id, plan);
+    return plan;
+  });
+  try {
+    const payload = {
+      name: "Plan rápido",
+      startDate: "2099-01-01",
+      durationWeeks: 5,
+      requestId: "a".repeat(32),
+      weeklySchedule: Array.from({ length: 7 }, (_, index) => ({
+        dayIndex: index + 1,
+        type: index === 0 ? "training" : "rest",
+      })),
+    };
+    const first = await request(app).post("/api/plans").send(payload);
+    const retry = await request(app).post("/api/plans").send(payload);
+    expect(first.status).toBe(201);
+    expect(retry.status).toBe(200);
+    expect(retry.body._id).toBe(first.body._id);
+    expect(create).toHaveBeenCalledTimes(1);
+    const invalid = await request(app).post("/api/plans").send({
+      ...payload, requestId: "b".repeat(32), notes: "x".repeat(1001),
+    });
+    expect(invalid.status).toBe(400);
+  } finally {
+    findOne.mockRestore();
+    create.mockRestore();
+  }
+});
+
 test("un atleta puede consultar un plan de su antiguo coach, pero no activarlo", async () => {
   const findOne = jest.spyOn(TrainingPlan, "findOne").mockResolvedValue({
     ...source,

@@ -1790,7 +1790,7 @@ router.patch(
         coachId: req.user.id,
       });
       if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
-      if (["completed", "cancelled"].includes(plan.status)) {
+      if (["completed", "expired", "cancelled"].includes(plan.status)) {
         return res
           .status(409)
           .json({ error: "Un plan finalizado no puede cambiar de estado" });
@@ -1883,7 +1883,7 @@ router.put("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
       coachId: req.user.id,
     });
     if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
-    if (["completed", "cancelled"].includes(plan.status)) {
+    if (["completed", "expired", "cancelled"].includes(plan.status)) {
       return res
         .status(409)
         .json({ error: "Un plan finalizado no puede editarse" });
@@ -2079,7 +2079,7 @@ router.delete("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
         error: "Pausa el plan activo antes de archivarlo",
       });
     }
-    if (["completed", "cancelled"].includes(plan.status)) {
+    if (["completed", "expired", "cancelled"].includes(plan.status)) {
       return res.status(409).json({
         error: "El historial de un plan finalizado no se puede eliminar",
       });

@@ -1,3 +1,5 @@
+import { trainingPlanDayBoundary } from "./trainingPlanDate.js";
+
 const DAY = 86400000;
 
 export function planExtensionError(message, status = 400) {
@@ -18,8 +20,8 @@ export function calculatePlanExtension(
     throw planExtensionError("Esta planificación no se puede extender", 409);
   const startDate = new Date(plan.startDate);
   const previousEnd = new Date(plan.endDate);
-  const today = new Date(now);
-  [startDate, previousEnd, today].forEach((date) =>
+  const today = trainingPlanDayBoundary(now);
+  [startDate, previousEnd].forEach((date) =>
     date.setUTCHours(0, 0, 0, 0),
   );
   if (

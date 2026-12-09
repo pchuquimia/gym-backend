@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createHash } from "node:crypto";
 import { ensureCanAccessOwner, protect } from "../middleware/authMiddleware.js";
 import Routine from "../models/Routine.js";
 import Training from "../models/Training.js";
@@ -10,6 +11,7 @@ import {
 } from "../utils/trainingPlanLifecycle.js";
 import { extendTrainingPlanInPlace } from "../services/trainingPlanExtensionService.js";
 import { persistPlanStatus } from "../services/trainingPlanTransactionService.js";
+import { parseTrainingPlanDate, trainingPlanDayBoundary } from "../utils/trainingPlanDate.js";
 
 const router = Router();
 
@@ -67,8 +69,9 @@ const readPlanPayload = (body, currentPlan = null) => {
     : "fixed";
   const weeklySchedule = normalizeSchedule(body.weeklySchedule, scheduleMode);
   const durationWeeks = Number(body.durationWeeks);
-  const startDate = body.startDate ? new Date(body.startDate) : null;
+  const startDate = parseTrainingPlanDate(body.startDate);
   const name = String(body.name || "").trim();
+  const notes = String(body.notes || "").trim();
   if (
     !weeklySchedule ||
     !weeklySchedule.some((day) => day.type === "training")
@@ -84,9 +87,17 @@ const readPlanPayload = (body, currentPlan = null) => {
   ) {
     return { error: "La duracion debe ser de 1 a 52 semanas" };
   }
-  if (!startDate || Number.isNaN(startDate.getTime())) {
-    return { error: "Selecciona una fecha de inicio" };
+  if (!startDate) {
+    return { error: "Selecciona una fecha de inicio válida" };
   }
+  if (notes.length > 1000) {
+    return { error: "Las notas admiten hasta 1.000 caracteres" };
+  }
+  const resetSlots = new Set(
+    currentPlan?.status === "draft" && Array.isArray(body.resetRoutineSlots)
+      ? body.resetRoutineSlots
+      : [],
+  );
   const previousSlots = new Map(
     (currentPlan?.weeklySchedule || []).map((day) => [day.slotId, day]),
   );
@@ -100,9 +111,9 @@ const readPlanPayload = (body, currentPlan = null) => {
       durationWeeks,
       startDate,
       scheduleMode,
-      notes: String(body.notes || "").trim(),
+      notes,
       weeklySchedule: weeklySchedule.map((day) => {
-        const previous = previousSlots.get(day.slotId);
+        const previous = resetSlots.has(day.slotId) ? null : previousSlots.get(day.slotId);
         return {
           ...day,
           routineId:
@@ -136,7 +147,7 @@ router.get("/", async (req, res, next) => {
       req.user.role === "Cliente" &&
       req.user.trainingMode === "coach_managed"
     ) {
-      filter.status = { $in: ["active", "completed"] };
+      filter.status = { $in: ["active", "completed", "expired"] };
     }
     const plans = await TrainingPlan.find(filter)
       .sort({ status: 1, updatedAt: -1 })
@@ -202,13 +213,34 @@ router.post("/", async (req, res, next) => {
         .status(403)
         .json({ error: "Tu coach administra tu planificación" });
     }
+    const requestId = req.body.requestId;
+    if (
+      requestId !== undefined &&
+      (typeof requestId !== "string" || !/^[\da-f]{32}$/.test(requestId))
+    ) {
+      return res.status(400).json({ error: "Solicitud de planificación inválida" });
+    }
+    // The same athlete and request use the same MongoDB id, even across retries.
+    const planId = requestId
+      ? createHash("sha256").update(JSON.stringify([req.user.id, requestId])).digest("hex").slice(0, 24)
+      : null;
+    const findReplay = () => TrainingPlan.findOne({ _id: planId, athleteId: req.user.id, coachId: null });
+    if (planId) {
+      const existing = await findReplay();
+      if (existing) return res.json(existing);
+    }
+
     const parsed = readPlanPayload(req.body);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    if (planId && parsed.value.startDate < trainingPlanDayBoundary()) {
+      return res.status(400).json({ error: "Elige hoy o una fecha futura." });
+    }
     const template = await getVisibleTemplate(req, req.body.planTemplateId);
     if (req.body.planTemplateId && !template) {
       return res.status(400).json({ error: "Plantilla no disponible" });
     }
     const plan = await TrainingPlan.create({
+      ...(planId ? { _id: planId } : {}),
       ...parsed.value,
       athleteId: req.user.id,
       createdById: req.user.id,
@@ -219,6 +251,11 @@ router.post("/", async (req, res, next) => {
       planTemplateSnapshot: template
         ? { name: template.name, version: template.version }
         : undefined,
+    }).catch(async (error) => {
+      if (!planId || error.code !== 11000) throw error;
+      const existing = await findReplay();
+      if (!existing) throw error;
+      return existing;
     });
     res.status(201).json(plan);
   } catch (err) {
@@ -329,9 +366,18 @@ router.put("/:id", async (req, res, next) => {
       coachId: null,
     });
     if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
-    if (["completed", "cancelled"].includes(plan.status)) {
+    if (["completed", "expired", "cancelled"].includes(plan.status)) {
       return res.status(409).json({
         error: "Las planificaciones finalizadas no se pueden editar",
+      });
+    }
+    if (
+      req.body.expectedUpdatedAt &&
+      new Date(req.body.expectedUpdatedAt).getTime() !== plan.updatedAt.getTime()
+    ) {
+      return res.status(409).json({
+        code: "PLAN_CONCURRENT_UPDATE",
+        error: "El plan cambió en la cuenta. Reintenta para recuperar la versión actual.",
       });
     }
     const parsed = readPlanPayload(req.body, plan);
@@ -407,6 +453,7 @@ router.patch("/:id/status", async (req, res, next) => {
       active: ["paused", "completed", "cancelled"],
       paused: ["active", "completed", "cancelled"],
       completed: [],
+      expired: [],
       cancelled: [],
     };
     if (
@@ -419,6 +466,9 @@ router.patch("/:id/status", async (req, res, next) => {
     }
     const nextStatus =
       status === "active" && isFuturePlan(plan) ? "scheduled" : status;
+    if (status === "active" && plan.endDate < trainingPlanDayBoundary()) {
+      return res.status(409).json({ error: "La planificación venció. Revisa sus fechas antes de activarla." });
+    }
     const routineIds = (plan.weeklySchedule || [])
       .filter((day) => day.type === "training")
       .map((day) => day.routineId);

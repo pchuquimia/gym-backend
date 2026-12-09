@@ -23,7 +23,7 @@ const source = (overrides = {}) => ({
 describe("cálculo de extensión", () => {
   test("añade semanas al final sin reiniciar el plan", () => {
     const plan = source();
-    expect(calculatePlanExtension(plan, 4, new Date("2026-10-20"))).toEqual({
+    expect(calculatePlanExtension(plan, 4, new Date("2026-10-20T12:00:00-04:00"))).toEqual({
       endDate: new Date("2026-11-22"),
       durationWeeks: 15,
       status: "active",
@@ -35,7 +35,7 @@ describe("cálculo de extensión", () => {
       calculatePlanExtension(
         source({ status: "completed", endDate: new Date("2026-10-11") }),
         1,
-        new Date("2026-10-20"),
+        new Date("2026-10-20T12:00:00-04:00"),
       ),
     ).toEqual({
       endDate: new Date("2026-10-26"),
@@ -45,7 +45,7 @@ describe("cálculo de extensión", () => {
   });
   test.each(["paused", "scheduled"])("mantiene el estado %s", (status) => {
     expect(
-      calculatePlanExtension(source({ status }), 1, new Date("2026-10-20"))
+      calculatePlanExtension(source({ status }), 1, new Date("2026-10-20T12:00:00-04:00"))
         .status,
     ).toBe(status);
   });
@@ -54,7 +54,7 @@ describe("cálculo de extensión", () => {
   });
   test("permite que la duración acumulada supere un año", () => {
     expect(
-      calculatePlanExtension(source(), 52, new Date("2026-10-20"))
+      calculatePlanExtension(source(), 52, new Date("2026-10-20T12:00:00-04:00"))
         .durationWeeks,
     ).toBe(63);
   });

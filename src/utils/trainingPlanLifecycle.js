@@ -1,11 +1,8 @@
 import Routine from "../models/Routine.js";
 import TrainingPlan from "../models/TrainingPlan.js";
 
-const startOfTodayUtc = () => {
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  return today;
-};
+import { persistPlanStatus } from "../services/trainingPlanTransactionService.js";
+import { trainingPlanDayBoundary } from "./trainingPlanDate.js";
 
 const setPlanRoutineAvailability = (planIds, isAvailable) => {
   if (!planIds.length) return Promise.resolve();
@@ -29,6 +26,12 @@ export const classifyTrainingPlanLifecycleCandidates = (plans, today) => {
       plan.endDate &&
       new Date(plan.endDate).getTime() < boundary,
   );
+  const missed = candidates.filter(
+    (plan) =>
+      plan.status === "scheduled" &&
+      plan.endDate &&
+      new Date(plan.endDate).getTime() < boundary,
+  );
   const duePlans = candidates
     .filter(
       (plan) =>
@@ -48,18 +51,18 @@ export const classifyTrainingPlanLifecycleCandidates = (plans, today) => {
         new Date(left.updatedAt || 0).getTime()
       );
     });
-  return { expired, duePlans };
+  return { expired, missed, duePlans };
 };
 
 export async function syncTrainingPlanLifecycle(athleteId) {
   if (!athleteId) return false;
-  const today = startOfTodayUtc();
+  const today = trainingPlanDayBoundary();
 
   const candidates = await TrainingPlan.find(
     { athleteId, status: { $in: ["active", "scheduled"] } },
-    "_id status startDate endDate updatedAt",
+    "_id coachId status startDate endDate updatedAt",
   ).lean();
-  const { expired, duePlans } = classifyTrainingPlanLifecycleCandidates(
+  const { expired, missed, duePlans } = classifyTrainingPlanLifecycleCandidates(
     candidates,
     today,
   );
@@ -74,42 +77,44 @@ export async function syncTrainingPlanLifecycle(athleteId) {
     ]);
   }
 
+  const missedIds = missed.map((plan) => String(plan._id));
+  if (missedIds.length) {
+    await Promise.all([
+      TrainingPlan.updateMany(
+        { _id: { $in: missedIds }, status: "scheduled" },
+        { $set: { status: "expired" } },
+      ),
+      setPlanRoutineAvailability(missedIds, false),
+    ]);
+  }
+
   const nextPlan = duePlans[0];
-  if (!nextPlan) return expiredIds.length > 0;
+  if (!nextPlan) return expiredIds.length > 0 || missedIds.length > 0;
 
-  const previousActive = await TrainingPlan.find(
-    {
+  try {
+    await persistPlanStatus({
+      planId: nextPlan._id,
       athleteId,
+      coachId: nextPlan.coachId,
       status: "active",
-      _id: { $ne: nextPlan._id },
-    },
-    "_id",
-  ).lean();
-  const previousIds = previousActive.map((plan) => String(plan._id));
-  const supersededScheduledIds = duePlans
-    .slice(1)
-    .map((plan) => String(plan._id));
+      expectedUpdatedAt: nextPlan.updatedAt,
+    });
+  } catch (error) {
+    if (error.code !== "PLAN_CONCURRENT_UPDATE") throw error;
+    return true;
+  }
 
-  await Promise.all([
-    TrainingPlan.updateMany(
-      { _id: { $in: previousIds } },
+  const supersededIds = duePlans.slice(1).map((plan) => String(plan._id));
+  if (supersededIds.length) {
+    await TrainingPlan.updateMany(
+      { _id: { $in: supersededIds }, status: "scheduled" },
       { $set: { status: "paused" } },
-    ),
-    TrainingPlan.updateMany(
-      { _id: { $in: supersededScheduledIds } },
-      { $set: { status: "paused" } },
-    ),
-    TrainingPlan.updateOne(
-      { _id: nextPlan._id, status: "scheduled" },
-      { $set: { status: "active" } },
-    ),
-    setPlanRoutineAvailability(previousIds, false),
-    setPlanRoutineAvailability([String(nextPlan._id)], true),
-  ]);
+    );
+  }
   return true;
 }
 
-export const isFuturePlan = (plan) => {
+export const isFuturePlan = (plan, now = new Date()) => {
   if (!plan?.startDate) return false;
-  return new Date(plan.startDate).getTime() > startOfTodayUtc().getTime();
+  return new Date(plan.startDate).getTime() > trainingPlanDayBoundary(now).getTime();
 };

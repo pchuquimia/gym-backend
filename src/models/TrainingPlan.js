@@ -71,6 +71,7 @@ const TrainingPlanSchema = new mongoose.Schema(
         "active",
         "paused",
         "completed",
+        "expired",
         "cancelled",
       ],
       default: "active",

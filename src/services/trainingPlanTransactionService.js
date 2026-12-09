@@ -70,16 +70,22 @@ export const persistPlanStatus = async ({
 
       plan.status = status;
       await plan.save({ session: dbSession });
+      const planRoutines = { ownerId: athleteId, trainingPlanId: String(plan._id) };
+      const activeRoutineIds = status === "active"
+        ? plan.weeklySchedule.map((day) => day.routineId).filter(Boolean)
+        : [];
       await Routine.updateMany(
-        { ownerId: athleteId, trainingPlanId: String(plan._id) },
-        {
-          $set: {
-            isArchived: status !== "active",
-            isAvailableForTraining: status === "active",
-          },
-        },
+        { ...planRoutines, _id: { $nin: activeRoutineIds } },
+        { $set: { isArchived: true, isAvailableForTraining: false } },
         { session: dbSession, runValidators: true },
       );
+      if (activeRoutineIds.length) {
+        await Routine.updateMany(
+          { ...planRoutines, _id: { $in: activeRoutineIds } },
+          { $set: { isArchived: false, isAvailableForTraining: true } },
+          { session: dbSession, runValidators: true },
+        );
+      }
       updatedPlan = plan;
     });
     return updatedPlan;
