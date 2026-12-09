@@ -73,10 +73,29 @@ export const resolvePlannedTrainingSlot = ({
   return matches.length === 1 ? matches[0] : null;
 };
 
+const exerciseKey = (exercise) =>
+  String(exercise.exerciseId || exercise.exerciseName || exercise.name || "");
+
+const getSavedFractionalReps = (exercises) => {
+  const counts = new Map();
+  for (const exercise of exercises) {
+    for (const set of exercise.sets || []) {
+      for (const entry of getTrainingSetEntries(set)) {
+        const reps = parseTrainingNumber(getEntryReps(entry));
+        if (reps === null || Number.isInteger(reps)) continue;
+        const key = JSON.stringify([exerciseKey(exercise), reps]);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+  }
+  return counts;
+};
+
 export const validateTrainingSubmission = ({
   date,
   exercises,
   fallbackDate = new Date(),
+  previousExercises = [],
 }) => {
   const hasSubmittedDate = date !== null && date !== undefined && date !== "";
   const normalizedDate = hasSubmittedDate
@@ -93,6 +112,7 @@ export const validateTrainingSubmission = ({
   }
 
   const normalizedExercises = [];
+  const savedFractionalReps = getSavedFractionalReps(previousExercises);
   for (const exercise of Array.isArray(exercises) ? exercises : []) {
     const loadType = classifyExerciseLoad(exercise);
     const requiresWeight = loadType !== "cardio";
@@ -104,9 +124,13 @@ export const validateTrainingSubmission = ({
       const entries = [];
       for (const entry of getTrainingSetEntries(set)) {
         const done = isEntryMarkedDone(entry, set);
+        const reps = parseTrainingNumber(getEntryReps(entry));
+        const legacyKey = JSON.stringify([exerciseKey(exercise), reps]);
+        const legacyCount = savedFractionalReps.get(legacyKey) || 0;
         const issue = getTrainingEntryIssue(entry, {
           requiresWeight,
           completed: done,
+          wholeReps: legacyCount === 0,
         });
         if (issue) {
           const needsWeight =
@@ -120,7 +144,9 @@ export const validateTrainingSubmission = ({
             ? usesBodyweight
               ? "ingresa la carga o un 0 explícito si no agregaste peso o asistencia"
               : "ingresa un peso válido"
-            : "ingresa repeticiones mayores que cero";
+            : issue === "fractional_reps"
+              ? "ingresa un número entero de repeticiones"
+              : "ingresa repeticiones mayores que cero";
           return {
             ok: false,
             status: 422,
@@ -128,10 +154,11 @@ export const validateTrainingSubmission = ({
             error: `${label}, serie ${set.order || index + 1}: ${instruction}.`,
           };
         }
+        if (legacyCount) savedFractionalReps.set(legacyKey, legacyCount - 1);
         entries.push({
           ...entry,
           weightKg: parseTrainingNumber(getEntryWeight(entry)),
-          reps: parseTrainingNumber(getEntryReps(entry)),
+          reps,
           done,
           completedAt: done ? entry.completedAt : null,
         });

@@ -1145,7 +1145,16 @@ router.post("/", async (req, res, next) => {
       throw createError;
     }
     const registrationWarnings = [];
-    if (payload.routineId) {
+    if (
+      loadMetrics.completedSets === 0 &&
+      ["flexible_guided", "sequential_cycle"].includes(linkedPlan?.scheduleMode)
+    ) {
+      registrationWarnings.push({
+        code: "PLAN_CYCLE_UNCHANGED",
+        message: "La sesión se guardó sin avanzar el ciclo. Completa al menos una serie para avanzar.",
+      });
+    }
+    if (payload.routineId && loadMetrics.completedSets > 0) {
       try {
         const cycleModes = ["flexible_guided", "sequential_cycle"];
         const plan = linkedPlan
@@ -1465,6 +1474,7 @@ router.put("/:id", async (req, res, next) => {
     const submission = validateTrainingSubmission({
       date: payload.date,
       exercises: payload.exercises,
+      previousExercises: replacement ? [] : current.exercises || [],
     });
     if (!submission.ok) {
       return res.status(submission.status).json({

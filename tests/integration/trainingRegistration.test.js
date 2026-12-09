@@ -196,6 +196,43 @@ test("el historial conserva los números de las series y el total planificado de
   });
 });
 
+test.each(["sequential_cycle", "flexible_guided"])(
+  "guarda una sesión parcial sin avanzar el ciclo %s",
+  async (scheduleMode) => {
+    const { api, user, routine, payload } = await setup();
+    const plan = await TrainingPlan.create({
+      athleteId: user.id,
+      name: "Plan de entrenamiento",
+      startDate: new Date(date),
+      endDate: new Date("2026-12-24"),
+      scheduleMode,
+      frequencyTarget: 2,
+      weeklySchedule: [
+        { slotId: "lower", order: 1, dayIndex: 1, routineId: routine.id },
+        { slotId: "rest", order: 2, dayIndex: 2, type: "rest" },
+      ],
+    });
+    const response = await api("post", "trainings", {
+      ...payload,
+      trainingPlanId: plan.id,
+      trainingPlanSlotId: "lower",
+      exercises: [
+        {
+          ...payload.exercises[0],
+          sets: [{ entries: [{ weightKg: 65, reps: null, done: false }] }],
+        },
+      ],
+    }).expect(201);
+    expect(response.body.registrationWarnings).toEqual([
+      expect.objectContaining({ code: "PLAN_CYCLE_UNCHANGED" }),
+    ]);
+    expect((await TrainingPlan.findById(plan.id)).cycleProgress).toMatchObject({
+      currentIndex: 0,
+      lastTrainingId: null,
+    });
+  },
+);
+
 test("concurrentes y reintentos devuelven la misma sesión aunque cambie el plan", async () => {
   const { api, user, routine, payload, saveDraft } = await setup();
   const plan = await TrainingPlan.create({

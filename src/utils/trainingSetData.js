@@ -30,7 +30,7 @@ export const hasAllTrainingSetEntries = (set, exerciseType) => {
 
 export const getTrainingEntryIssue = (
   entry,
-  { requiresWeight = true, completed = false } = {},
+  { requiresWeight = true, completed = false, wholeReps = false } = {},
 ) => {
   const weight = getEntryWeight(entry);
   const reps = getEntryReps(entry);
@@ -39,6 +39,9 @@ export const getTrainingEntryIssue = (
   }
   if (hasTrainingValue(reps) && !(parseTrainingNumber(reps) > 0)) {
     return "invalid_reps";
+  }
+  if (wholeReps && hasTrainingValue(reps) && !Number.isInteger(parseTrainingNumber(reps))) {
+    return "fractional_reps";
   }
   if (completed && requiresWeight && !hasTrainingValue(weight))
     return "missing_weight";

@@ -93,6 +93,26 @@ describe("training submission", () => {
     });
   });
 
+  test("exige repeticiones enteras y conserva las fracciones del historial", () => {
+    const entry = { done: true, weightKg: 20.5, reps: 8.5 };
+    const exercise = { exerciseId: "lower", sets: [{ entries: [entry] }] };
+    const submission = { date: "2026-08-18", exercises: [exercise] };
+    expect(validateTrainingSubmission(submission)).toMatchObject({
+      ok: false,
+      status: 422,
+      error: expect.stringContaining("número entero de repeticiones"),
+    });
+    expect(validateTrainingSubmission({
+      ...submission,
+      previousExercises: [exercise],
+    })).toMatchObject({ ok: true });
+    expect(validateTrainingSubmission({
+      ...submission,
+      exercises: [{ ...exercise, sets: [...exercise.sets, ...exercise.sets] }],
+      previousExercises: [exercise],
+    })).toMatchObject({ ok: false, status: 422 });
+  });
+
   test("acepta una serie registrada aunque aun este incompleta", () => {
     const result = validateTrainingSubmission({
       date: "2026-08-18",
