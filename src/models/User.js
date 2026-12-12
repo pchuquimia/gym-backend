@@ -12,6 +12,10 @@ import { PROFILE_AVATAR_IDS } from "../constants/profileAvatars.js";
 
 export const USER_ROLES = ["Admin", "Entrenador", "Cliente"];
 export const TRAINING_MODES = ["independent", "coach_managed"];
+export const ONBOARDING_MUSCLE_PRIORITIES = ["arms", "chest", "core", "legs"];
+export const ONBOARDING_BODY_BUILDS = ["slim", "medium", "broad"];
+export const ONBOARDING_LIFESTYLES = ["sedentary", "non_sedentary"];
+export const ONBOARDING_ACTIVITY_LEVELS = ["rarely", "1-2", "3-4", "5-7"];
 
 const UserSchema = new mongoose.Schema(
   {
@@ -74,6 +78,8 @@ const UserSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    adminTestAccountId: { type: mongoose.Schema.Types.ObjectId, default: null, select: false },
+    testAccountOwnerId: { type: mongoose.Schema.Types.ObjectId, default: null, select: false },
     demoWorkspaceId: {
       type: String,
       default: null,
@@ -120,6 +126,7 @@ const UserSchema = new mongoose.Schema(
       },
       completedAt: { type: Date, default: null },
     },
+    onboardingSex: { type: String, enum: ["female", "male"], select: false },
     coachApplication: {
       status: {
         type: String,
@@ -188,6 +195,7 @@ const UserSchema = new mongoose.Schema(
       birthDate: { type: String, default: "" },
       gender: { type: String, enum: ["", "female", "male"], default: "" },
       weight: { type: Number, default: 82.5 },
+      targetWeight: { type: Number, min: 20, max: 500 },
       height: { type: Number, default: 181 },
       goal: {
         type: String,
@@ -200,6 +208,11 @@ const UserSchema = new mongoose.Schema(
         default: "beginner",
       },
       weeklyFrequency: { type: Number, min: 1, max: 7, default: 3 },
+      preferredSessionMinutes: { type: Number, enum: [15, 30, 45, 60, 90] },
+      bodyBuild: { type: String, enum: ONBOARDING_BODY_BUILDS },
+      dailyLifestyle: { type: String, enum: ONBOARDING_LIFESTYLES },
+      activityLevel: { type: String, enum: ONBOARDING_ACTIVITY_LEVELS },
+      musclePriorities: { type: [{ type: String, enum: ONBOARDING_MUSCLE_PRIORITIES }], default: undefined },
       calories: { type: Number, default: 2500 },
       hydrationGoalMl: { type: Number, min: 500, max: 6000, default: 2500 },
       hydrationTrackingEnabled: { type: Boolean, default: false },

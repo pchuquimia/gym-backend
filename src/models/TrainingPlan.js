@@ -102,6 +102,10 @@ const TrainingPlanSchema = new mongoose.Schema(
       lastAdvancedAt: { type: Date, default: null },
       lastTrainingId: { type: String, default: null },
     },
+    coachReview: {
+      throughDate: { type: String, default: "" },
+      reviewedAt: { type: Date, default: null },
+    },
     followUp: {
       useCoachDefaults: { type: Boolean, default: true },
       checkIn: {

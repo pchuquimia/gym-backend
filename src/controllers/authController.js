@@ -135,9 +135,9 @@ const createSession = (req) => {
   };
 };
 
-const persistLoginSession = (userId, session, fields = {}) =>
+const persistLoginSession = (userId, session, fields = {}, expectedPassword) =>
   User.updateOne(
-    { _id: userId },
+    { _id: userId, ...(expectedPassword ? { password: expectedPassword } : {}) },
     {
       $set: fields,
       $push: {
@@ -490,11 +490,12 @@ const login = asyncHandler(async (req, res) => {
 
   const lastLoginAt = new Date();
   const session = createSession(req);
-  await persistLoginSession(user._id, session, {
+  const updated = await persistLoginSession(user._id, session, {
     failedLoginAttempts: 0,
     lockUntil: null,
     lastLoginAt,
-  });
+  }, user.password);
+  if (!updated.matchedCount) throw invalidCredentials();
   user.failedLoginAttempts = 0;
   user.lockUntil = null;
   user.lastLoginAt = lastLoginAt;
@@ -1126,7 +1127,7 @@ const getProfileSummary = asyncHandler(async (req, res) => {
 
 const updateAccount = asyncHandler(async (req, res) => {
   const currentUser = await User.findById(req.user.id).select(
-    "+emailVerificationToken +emailVerificationExpiresAt",
+    "+emailVerificationToken +emailVerificationExpiresAt +testAccountOwnerId",
   );
   if (!currentUser) return res.status(404).json({ error: "No encontrado" });
   const payload = {};
@@ -1138,6 +1139,9 @@ const updateAccount = asyncHandler(async (req, res) => {
     req.body.email !== currentUser.email;
   let verificationToken = "";
   if (emailChanged) {
+    if (currentUser.testAccountOwnerId) {
+      return res.status(409).json({ error: "El correo de la cuenta de prueba se gestiona desde Administración." });
+    }
     if (!isEmailConfigured()) {
       const err = new Error(
         "El cambio de correo requiere configurar el servicio de email.",
@@ -1349,12 +1353,26 @@ const completeOnboarding = asyncHandler(async (req, res) => {
     "profile.goal": req.body.goal,
     "profile.experienceLevel": req.body.experienceLevel,
     "profile.weeklyFrequency": req.body.weeklyFrequency,
+    ...(!req.user.assignedTrainerId && req.body.sex ? { onboardingSex: req.body.sex } : {}),
+    ...(!req.user.assignedTrainerId && req.body.preferredSessionMinutes
+      ? { "profile.preferredSessionMinutes": req.body.preferredSessionMinutes } : {}),
+    ...(!req.user.assignedTrainerId && req.body.bodyBuild ? { "profile.bodyBuild": req.body.bodyBuild } : {}),
+    ...(!req.user.assignedTrainerId && req.body.musclePriorities?.length
+      ? { "profile.musclePriorities": req.body.musclePriorities } : {}),
     ...(req.body.weight === undefined
       ? {}
       : { "profile.weight": req.body.weight }),
     ...(req.body.height === undefined
       ? {}
       : { "profile.height": req.body.height }),
+    ...(!req.user.assignedTrainerId && req.body.targetWeight !== undefined
+      ? { "profile.targetWeight": req.body.targetWeight } : {}),
+    ...(!req.user.assignedTrainerId && req.body.birthDate
+      ? { "profile.birthDate": req.body.birthDate } : {}),
+    ...(!req.user.assignedTrainerId && req.body.dailyLifestyle
+      ? { "profile.dailyLifestyle": req.body.dailyLifestyle } : {}),
+    ...(!req.user.assignedTrainerId && req.body.activityLevel
+      ? { "profile.activityLevel": req.body.activityLevel } : {}),
     "profile.healthNotes": String(req.body.healthNotes || "").trim(),
     "onboarding.accountType": "athlete",
     "onboarding.status": "complete",

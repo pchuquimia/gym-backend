@@ -80,6 +80,59 @@ test("deletion removes drafts owned or authored by the account and keeps unrelat
   expect(await UserNotification.countDocuments({ userId: owner.id })).toBe(0);
 });
 
+test("only the owning admin can create and reset a test account without affecting real accounts", async () => {
+  const previousSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = crypto.randomBytes(48).toString("hex");
+  resetAuthenticationUserCache();
+  try {
+    const accountSession = [{ sessionId: "admin-test-account" }];
+    const admin = await user({ role: "Admin", activeSessions: accountSession });
+    const otherAdmin = await user({ role: "Admin", activeSessions: accountSession });
+    const coach = await user({ role: "Entrenador", activeSessions: accountSession });
+    const token = (account) => jwt.sign({ id: account.id, sid: "admin-test-account" }, process.env.JWT_SECRET);
+    const root = "/api/users/test-account";
+    const use = (account, method, path = root) => request(app)[method](path).set("Authorization", `Bearer ${token(account)}`);
+    const login = (email, password) => request(app).post("/api/auth/login").send({ identifier: email, password });
+    const me = (access) => request(app).get("/api/auth/me").set("Authorization", `Bearer ${access}`);
+
+    await use(coach, "post").expect(403);
+    const created = await use(admin, "post").expect(201);
+    const { account, password } = created.body;
+    expect(created.headers["cache-control"]).toBe("no-store");
+    expect((await use(admin, "get").expect(200)).body).toEqual({ account });
+    await use(admin, "post").expect(409);
+    await use(otherAdmin, "post", `${root}/reset`).send({ accountId: account.id }).expect(409);
+    await use(admin, "post", `${root}/reset`).send({ accountId: coach.id }).expect(409);
+    await use(admin, "patch", `/api/users/${account.id}`).send({ role: "Admin" }).expect(409);
+
+    const trial = await login(account.email, password).expect(200);
+    expect(trial.body.user).toMatchObject({ role: "Cliente", onboarding: { accountType: "athlete", status: "pending" } });
+    await me(trial.body.token).expect(200);
+    const oldDraft = await draft(account.id, account.id);
+    const coachDraft = await draft(coach.id, coach.id);
+
+    const access = await use(admin, "post", `${root}/access`).send({ accountId: account.id }).expect(200);
+    expect(access.body.password).not.toBe(password);
+    await me(trial.body.token).expect(401);
+    expect(await TrainingDraft.findById(oldDraft.id)).not.toBeNull();
+    const nextTrial = await login(account.email, access.body.password).expect(200);
+
+    const reset = await use(admin, "post", `${root}/reset`).send({ accountId: account.id }).expect(201);
+    expect(reset.body.account.id).not.toBe(account.id);
+    await me(nextTrial.body.token).expect(401);
+    expect(await TrainingDraft.findById(oldDraft.id)).toBeNull();
+    expect(await TrainingDraft.findById(coachDraft.id)).not.toBeNull();
+    const fresh = await login(reset.body.account.email, reset.body.password).expect(200);
+    expect(fresh.body.user.onboarding.status).toBe("pending");
+    await use(admin, "post", `${root}/reset`).send({ accountId: account.id }).expect(409);
+    await use(admin, "get").expect(200);
+  } finally {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+    resetAuthenticationUserCache();
+  }
+});
+
 test("a failure at the end rolls back the account and all previous deletions", async () => {
   const owner = await user();
   const savedDraft = await draft(owner.id, owner.id);

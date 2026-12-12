@@ -91,27 +91,47 @@ test("clients cannot grant themselves coach access or review requests", async ()
   expect((await User.findById(user.id)).role).toBe("Cliente");
 });
 
-test.each([null, 68.5])("independent onboarding preserves an omitted weight (%s)", async (weight) => {
+test.each([[null, undefined, undefined], [68.5, "female", 45]])("independent onboarding preserves weight (%s) and accepts profile preferences", async (weight, sex, preferredSessionMinutes) => {
   const user = await account({
     onboarding: { accountType: "athlete", status: "pending" },
     profile: { weight, height: null },
   });
+  const payload = {
+    name: "Beta User",
+    username: "beta_user",
+    goal: "mantenimiento",
+    experienceLevel: "beginner",
+    weeklyFrequency: 3,
+    ...(sex ? { sex } : {}),
+    ...(preferredSessionMinutes ? { preferredSessionMinutes } : {}),
+    ...(sex ? { musclePriorities: ["arms", "legs"], bodyBuild: "medium", targetWeight: 66, birthDate: "2000-02-29", dailyLifestyle: "sedentary", activityLevel: "3-4" } : {}),
+  };
+  if (sex) {
+    await request(app)
+      .patch("/api/auth/onboarding")
+      .set("Authorization", token(user))
+      .send({ ...payload, birthDate: "2001-02-29", targetWeight: 501 })
+      .expect(400);
+  }
   const result = await request(app)
     .patch("/api/auth/onboarding")
     .set("Authorization", token(user))
-    .send({
-      name: "Beta User",
-      username: "beta_user",
-      goal: "mantenimiento",
-      experienceLevel: "beginner",
-      weeklyFrequency: 3,
-    })
+    .send(payload)
     .expect(200);
 
   expect(result.body.user.onboarding.status).toBe("complete");
+  expect(result.body.user).not.toHaveProperty("onboardingSex");
   const saved = await User.findById(user.id);
   expect(saved.profile.weight).toBe(weight);
   expect(saved.profile.height).toBeNull();
+  expect(saved.profile.preferredSessionMinutes).toBe(preferredSessionMinutes);
+  expect(saved.profile.musclePriorities).toEqual(sex ? ["arms", "legs"] : undefined);
+  expect(saved.profile.bodyBuild).toBe(sex ? "medium" : undefined);
+  expect(saved.profile.targetWeight).toBe(sex ? 66 : undefined);
+  expect(saved.profile.birthDate).toBe(sex ? "2000-02-29" : "");
+  expect(saved.profile.dailyLifestyle).toBe(sex ? "sedentary" : undefined);
+  expect(saved.profile.activityLevel).toBe(sex ? "3-4" : undefined);
+  expect((await User.findById(user.id).select("+onboardingSex")).onboardingSex).toBe(sex);
 });
 
 test("approval grants coach tools on the same account and cannot be applied twice", async () => {

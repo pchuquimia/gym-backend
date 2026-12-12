@@ -34,6 +34,7 @@ import { syncTrainingPlanLifecycle } from "../utils/trainingPlanLifecycle.js";
 import { createSingleFlight } from "../utils/singleFlight.js";
 import {
   buildTrackingMissions,
+  buildFinalEvaluationMission,
   resolvePlanFollowUp,
 } from "../utils/coachWorkflow.js";
 
@@ -64,7 +65,7 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
     activePlan,
     scheduledPlan,
     draftPlan,
-    latestCompletedPlan,
+    completedPlans,
     weighIns,
     hydrationEntries,
     profileUser,
@@ -72,7 +73,7 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
     todayPhotos,
     todayMeasurement,
     coachWorkflow,
-    finalAssessment,
+    finalAssessments,
   ] = await measureDatabase(
     res,
     () =>
@@ -94,14 +95,15 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
               .select("name status updatedAt")
               .lean()
           : Promise.resolve(null),
-        TrainingPlan.findOne({
+        TrainingPlan.find({
           athleteId: ownerId,
           status: "completed",
           ...(req.user.assignedTrainerId
             ? { coachId: String(req.user.assignedTrainerId) }
             : { coachId: null }),
         })
-          .sort({ updatedAt: -1 })
+          .sort({ endDate: 1, _id: 1 })
+          .select("name status coachId endDate followUp")
           .lean(),
         WeightEntry.find({ ownerId }).sort({ dateKey: -1 }).limit(2).lean(),
         HydrationEntry.find({ ownerId, dateKey: today })
@@ -125,8 +127,8 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
               coachId: String(req.user.assignedTrainerId),
             }).lean()
           : Promise.resolve(null),
-        AthleteAssessment.findOne({ athleteId: ownerId, type: "final" })
-          .sort({ dateKey: -1 })
+        AthleteAssessment.find({ athleteId: ownerId, type: "final" })
+          .select("planId dateKey")
           .lean(),
       ]),
     { operations: 10 + (req.user.assignedTrainerId ? 2 : 0) },
@@ -141,16 +143,25 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
     (sum, entry) => sum + Number(entry.amountMl || 0),
     0,
   );
-  const completedPlanNeedsAssessment =
-    latestCompletedPlan &&
-    (!finalAssessment ||
-      String(finalAssessment.planId) !== String(latestCompletedPlan._id));
-  const trackingPlan =
-    activePlan || (completedPlanNeedsAssessment ? latestCompletedPlan : null);
-  const trackingPolicy = trackingPlan
-    ? resolvePlanFollowUp(trackingPlan, coachWorkflow)
-    : null;
-
+  const trackingPolicy = activePlan ? resolvePlanFollowUp(activePlan, coachWorkflow) : null;
+  const assessmentsByPlan = new Map(finalAssessments.map((assessment) => [String(assessment.planId), assessment]));
+  const finalMissions = completedPlans.flatMap((plan) => {
+    if (!plan.coachId) return [];
+    const assessment = assessmentsByPlan.get(String(plan._id));
+    if (assessment && assessment.dateKey !== today) return [];
+    const mission = buildFinalEvaluationMission(plan, resolvePlanFollowUp(plan, coachWorkflow), assessment);
+    return mission ? [mission] : [];
+  });
+  // Finishing a session can advance a cycle to a rest day before the day ends.
+  const trainedToday = activePlan?.scheduleMode === "sequential_cycle" &&
+    trackingPolicy?.checkIn?.enabled && trackingPolicy.checkIn.cadence === "workout_days" &&
+    Boolean(await Training.exists({
+      ownerId, date: today, trainingPlanId: String(activePlan._id),
+    }));
+  const trackingMissions = buildTrackingMissions({
+    plan: activePlan, followUp: trackingPolicy, todayKey: today,
+    todayCheckIn, trainedToday, todayWeight: todayWeighIn, todayPhotos, todayMeasurement, includeScheduled: true,
+  });
   return {
     ownerId,
     generatedAt: new Date().toISOString(),
@@ -180,25 +191,7 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
             },
           }),
         }
-      : trackingPlan ? {
-          policy: trackingPolicy,
-          missions: buildTrackingMissions({
-            plan: trackingPlan,
-            followUp: trackingPolicy,
-            todayKey: today,
-            todayCheckIn,
-            todayWeight: todayWeighIn,
-            todayPhotos,
-            todayMeasurement,
-            includeScheduled: trackingPlan.status === "active",
-            finalAssessment:
-              finalAssessment &&
-              String(finalAssessment.planId) === String(trackingPlan._id)
-                ? finalAssessment
-                : null,
-          }),
-        }
-      : { policy: null, missions: [] },
+      : { policy: trackingPolicy, missions: [...trackingMissions, ...finalMissions] },
     todayWeighIn: {
       entries: todayWeighIn ? [todayWeighIn] : [],
       summary: {

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import adminTestAccount from "./adminTestAccount.js";
 import { body } from "express-validator";
 import { authorizeRoles, protect } from "../middleware/authMiddleware.js";
 import { validate } from "../middleware/validate.js";
@@ -17,6 +18,7 @@ const CLIENT_DIRECTORY_FIELDS =
   "name role isActive assignedTrainerId trainingMode";
 
 router.use(protect);
+router.use("/test-account", authorizeRoles("Admin"), adminTestAccount);
 
 router.post(
   "/coach-application",
@@ -180,10 +182,17 @@ router.patch(
       });
       const current = await User.findById(
         req.params.id,
-        "role isActive assignedTrainerId trainingMode coachApplication subscription",
+        "role email isActive assignedTrainerId trainingMode coachApplication subscription +testAccountOwnerId",
       ).lean();
       if (!current) return res.status(404).json({ error: "Not found" });
       const decision = req.body.coachApplicationDecision;
+      if (current.testAccountOwnerId && (
+        (payload.role && payload.role !== "Cliente") ||
+        (payload.email && payload.email !== current.email) ||
+        decision === "approved"
+      )) {
+        return res.status(409).json({ error: "La cuenta de prueba conserva su correo y su rol de atleta." });
+      }
       if (decision) {
         if (
           current.role !== "Cliente" ||

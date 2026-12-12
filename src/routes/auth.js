@@ -38,6 +38,7 @@ import { passwordRules, validate } from "../middleware/validate.js";
 import { isDevelopmentAdminRouteEnabled } from "../config/security.js";
 import { normalizeAuthEmail } from "../utils/normalizeAuthEmail.js";
 import { PROFILE_AVATAR_IDS } from "../constants/profileAvatars.js";
+import { ONBOARDING_ACTIVITY_LEVELS, ONBOARDING_BODY_BUILDS, ONBOARDING_LIFESTYLES, ONBOARDING_MUSCLE_PRIORITIES } from "../models/User.js";
 import {
   isValidUsername,
   normalizeUsername,
@@ -366,6 +367,17 @@ router.patch(
       .isLength({ min: 2, max: 80 })
       .withMessage("Nombre invalido"),
     usernameRule(),
+    body("sex").optional().isString().bail().isIn(["female", "male"]).withMessage("Sexo inválido"),
+    body("preferredSessionMinutes").optional()
+      .custom((value) => [15, 30, 45, 60, 90].includes(value))
+      .withMessage("Duración por sesión inválida"),
+    body("bodyBuild").optional().isString().bail().isIn(ONBOARDING_BODY_BUILDS).withMessage("Complexión inválida"),
+    body("dailyLifestyle").optional().isString().bail().isIn(ONBOARDING_LIFESTYLES).withMessage("Estilo de vida inválido"),
+    body("activityLevel").optional().isString().bail().isIn(ONBOARDING_ACTIVITY_LEVELS).withMessage("Nivel de actividad inválido"),
+    body("musclePriorities").optional()
+      .custom((value) => Array.isArray(value) && value.length > 0 &&
+        new Set(value).size === value.length && value.every((item) => ONBOARDING_MUSCLE_PRIORITIES.includes(item)))
+      .withMessage("Selecciona zonas musculares válidas"),
     body("goal")
       .isIn(["volumen", "mantenimiento", "definicion"])
       .withMessage("Objetivo invalido"),
@@ -390,6 +402,13 @@ router.patch(
       .isFloat({ min: 80, max: 250 })
       .withMessage("Altura invalida")
       .toFloat(),
+    body("targetWeight").optional().isFloat({ min: 20, max: 500 })
+      .withMessage("Peso objetivo inválido").toFloat(),
+    body("birthDate").optional().isString().bail()
+      .matches(/^\d{4}-\d{2}-\d{2}$/).bail()
+      .isISO8601({ strict: true }).bail()
+      .custom((value) => value >= "1900-01-01" && value <= new Date().toISOString().slice(0, 10))
+      .withMessage("Fecha de nacimiento inválida"),
     body("healthNotes")
       .optional({ checkFalsy: true })
       .isString()

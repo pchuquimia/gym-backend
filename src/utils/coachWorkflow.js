@@ -497,11 +497,68 @@ const frequencyDue = (today, start, policy, weekday = null) => {
   return intervalDue(today, start, interval, weekday);
 };
 
+export const getCoachCheckInStatus = ({ plan, policy, todayKey, checkIn, trainedToday = false }) => {
+  const today = utcDate(todayKey);
+  const start = utcDate(plan?.startDate);
+  const end = utcDate(plan?.endDate);
+  if (!plan || !policy?.enabled || !today || !start ||
+      (plan.status && plan.status !== "active") || today < start || (end && today > end)) {
+    return "not_scheduled";
+  }
+  const dayIndex = isoWeekday(today);
+  const schedule = plan.weeklySchedule || [];
+  const workoutToday = plan.scheduleMode === "fixed"
+    ? schedule.some((day) => day.type === "training" && Number(day.dayIndex) === dayIndex)
+    : plan.scheduleMode === "sequential_cycle"
+      ? trainedToday || schedule[Number(plan.cycleProgress?.currentIndex || 0) % schedule.length]?.type === "training"
+      : true;
+  const due = policy.cadence === "daily" ||
+    (policy.cadence === "workout_days" && workoutToday) ||
+    (policy.cadence === "weekly" && dayIndex === Number(policy.weekdays?.[0] || 1));
+  return due ? (checkIn ? "completed" : "pending") : "not_scheduled";
+};
+
+export const buildFinalEvaluationMission = (plan, followUp, assessment) => {
+  if (plan?.status !== "completed" || !followUp?.finalEvaluation?.enabled) return null;
+  return {
+    id: `final_evaluation_${plan._id}`,
+    type: "final_evaluation",
+    title: "Evaluación final del plan",
+    subtitle: assessment ? "Enviada a tu coach" : `Cierra «${plan.name || "tu planificación"}»`,
+    required: true,
+    completed: Boolean(assessment),
+    planId: String(plan._id || ""),
+    planName: plan.name || "",
+  };
+};
+
+export const getPlanReview = (plan, policy, todayKey) => {
+  const today = utcDate(todayKey);
+  const start = utcDate(plan?.startDate);
+  const end = utcDate(plan?.endDate);
+  if (plan?.status !== "active" || !policy?.enabled || !today || !start || today < start) return null;
+  const interval = Math.max(1, Number(policy.intervalWeeks) || 1);
+  const duration = Math.max(1, Number(plan.durationWeeks) || 1);
+  const reviewedThrough = plan.coachReview?.throughDate || "";
+  for (let week = Math.min(interval, duration); ; week = Math.min(week + interval, duration)) {
+    const date = new Date(start);
+    date.setUTCDate(date.getUTCDate() + week * 7 - 1);
+    const occurrence = end && date > end ? end : date;
+    const dueDate = occurrence.toISOString().slice(0, 10);
+    if (dueDate > reviewedThrough) {
+      const daysRemaining = Math.round((occurrence - today) / 86400000);
+      return { dueDate, daysRemaining, inWindow: daysRemaining <= Number(policy.leadDays || 0) };
+    }
+    if (week === duration || (end && date >= end)) return null;
+  }
+};
+
 export const buildTrackingMissions = ({
   plan,
   followUp,
   todayKey,
   todayCheckIn,
+  trainedToday = false,
   todayWeight,
   todayPhotos = [],
   todayMeasurement,
@@ -513,7 +570,6 @@ export const buildTrackingMissions = ({
   const start = utcDate(plan.startDate);
   if (!today || !start) return [];
   const missions = [];
-  const dayIndex = isoWeekday(today);
   const scheduleFor = (policy, weekday = null) => {
     const dueToday = frequencyDue(today, start, policy, weekday);
     if (!includeScheduled) return {};
@@ -526,25 +582,15 @@ export const buildTrackingMissions = ({
     }
     return { dueToday };
   };
-  const workoutToday =
-    plan.scheduleMode !== "fixed" ||
-    (plan.weeklySchedule || []).some(
-      (day) => day.type === "training" && Number(day.dayIndex) === dayIndex,
-    );
-  const checkInDue =
-    followUp.checkIn.enabled &&
-    (followUp.checkIn.cadence === "daily" ||
-      (followUp.checkIn.cadence === "workout_days" && workoutToday) ||
-      (followUp.checkIn.cadence === "weekly" &&
-        dayIndex === Number(followUp.checkIn.weekdays?.[0] || 1)));
-  if (checkInDue) {
+  const checkIn = getCoachCheckInStatus({ plan, policy: followUp.checkIn, todayKey, checkIn: todayCheckIn, trainedToday });
+  if (checkIn !== "not_scheduled") {
     missions.push({
       id: "check_in",
       type: "check_in",
       title: "Check-in de bienestar",
       subtitle: todayCheckIn ? "Registrado hoy" : "Sueño, energía y molestias",
       required: true,
-      completed: Boolean(todayCheckIn),
+      completed: checkIn === "completed",
     });
   }
   if (
@@ -605,25 +651,7 @@ export const buildTrackingMissions = ({
       ...scheduleFor(followUp.measurements),
     });
   }
-  const endKey =
-    plan.endDate instanceof Date
-      ? plan.endDate.toISOString().slice(0, 10)
-      : String(plan.endDate || "").slice(0, 10);
-  if (
-    followUp.finalEvaluation.enabled &&
-    ((endKey && todayKey >= endKey) || plan.status === "completed")
-  ) {
-    missions.push({
-      id: "final_evaluation",
-      type: "final_evaluation",
-      title: "Evaluación final del plan",
-      subtitle: finalAssessment
-        ? "Enviada a tu coach"
-        : "Cuéntanos cómo resultó este bloque",
-      required: true,
-      completed: Boolean(finalAssessment),
-      planId: String(plan._id || plan.id || ""),
-    });
-  }
+  const finalMission = buildFinalEvaluationMission(plan, followUp, finalAssessment);
+  if (finalMission) missions.push(finalMission);
   return missions;
 };

@@ -6,10 +6,13 @@ import request from "supertest";
 import app from "../../src/app.js";
 import User from "../../src/models/User.js";
 import TrainingPlan from "../../src/models/TrainingPlan.js";
+import Training from "../../src/models/Training.js";
+import Routine from "../../src/models/Routine.js";
 import CoachWorkflowSettings from "../../src/models/CoachWorkflowSettings.js";
 import WeightEntry from "../../src/models/WeightEntry.js";
 import Photo from "../../src/models/Photo.js";
 import { normalizeFollowUp } from "../../src/utils/coachWorkflow.js";
+import { trainingPlanDayBoundary } from "../../src/utils/trainingPlanDate.js";
 import { resetAuthenticationUserCache } from "../../src/services/authenticationUserCache.js";
 
 let database;
@@ -436,4 +439,173 @@ test("rechaza una evaluación que solo tiene preguntas condicionales", async () 
     });
   expect(response.status).toBe(400);
   expect(response.body.error).toMatch(/todos los alumnos/);
+});
+
+test("lista y revoca invitaciones sin volver a exponer el enlace original", async () => {
+  const create = await request(app).post("/api/coach/invitations")
+    .set("Authorization", token(coach)).expect(201);
+  const inviteToken = new URL(create.body.invitationUrl).pathname.split("/").pop();
+  const pending = await request(app).get("/api/coach/invitations")
+    .set("Authorization", token(coach)).expect(200);
+  expect(pending.body).toEqual([expect.objectContaining({
+    id: create.body.id, expiresAt: create.body.expiresAt, status: "pending",
+  })]);
+  expect(pending.body[0].invitationUrl).toBeUndefined();
+  await request(app).get(`/api/coach/invitations/${inviteToken}`).expect(200);
+  await request(app).delete(`/api/coach/invitations/${create.body.id}`)
+    .set("Authorization", token(coach)).expect(200);
+  const unavailable = await request(app).get(`/api/coach/invitations/${inviteToken}`).expect(410);
+  expect(unavailable.body).toMatchObject({
+    code: "INVITATION_REVOKED",
+    error: "Esta invitación fue cancelada",
+  });
+});
+
+test("el alumno vinculado ve el plan programado y sus días sin exponer el borrador", async () => {
+  const base = {
+    athleteId: athlete.id,
+    coachId: coach.id,
+    startDate: "2099-12-07",
+    durationWeeks: 4,
+    scheduleMode: "fixed",
+    weeklySchedule: [
+      { slotId: "monday", dayIndex: 1, order: 1, type: "training", routineId: "assigned" },
+    ],
+  };
+  const scheduled = await TrainingPlan.create({ ...base, name: "Próximo plan", status: "scheduled" });
+  await Routine.create({
+    _id: "assigned", name: "Piernas A", ownerId: athlete.id,
+    trainingPlanId: scheduled.id, isArchived: true, isAvailableForTraining: false,
+  });
+  const draft = await TrainingPlan.create({ ...base, name: "Borrador", status: "draft" });
+  const foreign = await TrainingPlan.create({ ...base, coachId: athlete.id, name: "Otro coach", status: "scheduled" });
+  const result = await request(app).get("/api/plans").set("Authorization", token(athlete)).expect(200);
+  const visibleIds = result.body.map((item) => item._id);
+  expect(visibleIds).toContain(scheduled.id);
+  expect(result.body.find((item) => item._id === scheduled.id).weeklySchedule[0]).toMatchObject({
+    routineName: "Piernas A",
+  });
+  expect(visibleIds).not.toContain(draft.id);
+  expect(visibleIds).not.toContain(foreign.id);
+});
+
+test("la ficha, el informe y la cartera separan actividad libre de adherencia", async () => {
+  await Training.create({
+    ownerId: athlete.id, date: "2026-10-28", routineName: "Rutina libre",
+  });
+  const path = `/api/coach/athletes/${athlete.id}`;
+  const read = (endpoint) => request(app).get(`${endpoint}?today=${today}`)
+    .set("Authorization", token(coach)).expect(200);
+  const overview = await read(`${path}/overview`);
+  const report = await read(`${path}/weekly-report`);
+  const portfolio = await read("/api/coach/portfolio");
+  const adherence = { completed: 0, target: 1, percentage: 0, available: true };
+  expect(overview.body.weeklyActivity.sessions).toHaveLength(1);
+  expect(overview.body.weeklyActivity.adherence).toEqual(adherence);
+  expect(report.body).toMatchObject({ adherence, outsidePlan: 1 });
+  expect(report.body.missedSessions).toEqual([{ date: today, focus: "Entrenamiento" }]);
+  expect(portfolio.body.summary).toMatchObject({ sessionsThisWeek: 1, adherence: 0 });
+
+  await Training.create({
+    ownerId: athlete.id, date: today, routineName: "Piernas A",
+    trainingPlanId: plan.id, trainingPlanSlotId: "lower-a",
+  });
+  const updated = await read(`${path}/weekly-report`);
+  expect(updated.body.adherence).toMatchObject({ completed: 1, percentage: 100 });
+  expect(updated.body.outsidePlan).toBe(1);
+});
+
+test.each(["active", "scheduled"])("editar un plan publicado (%s) sin completar sus rutinas conserva el plan y sus rutinas", async (status) => {
+  await TrainingPlan.updateOne({ _id: plan.id }, { $set: { status } });
+  const routine = await Routine.create({
+    _id: "lower-a", name: "Piernas A", ownerId: athlete.id, trainingPlanId: plan.id,
+    isArchived: status !== "active", isAvailableForTraining: status === "active",
+  });
+  const response = await request(app).put(`/api/coach/athletes/${athlete.id}/plans/${plan.id}`)
+    .set("Authorization", token(coach))
+    .send({
+      name: "Cambios incompletos",
+      durationWeeks: 4,
+      startDate: today,
+      scheduleMode: "fixed",
+      weeklySchedule: Array.from({ length: 7 }, (_, index) => ({
+        dayIndex: index + 1,
+        type: [3, 4].includes(index) ? "training" : "rest",
+        sourceRoutineId: index === 3 ? "source-legs" : undefined,
+      })),
+    })
+    .expect(409);
+  expect(response.body.error).toMatch(/sigue vigente/);
+  const unchanged = await TrainingPlan.findById(plan.id).lean();
+  expect(unchanged).toMatchObject({ name: plan.name, status });
+  expect(unchanged.weeklySchedule).toHaveLength(1);
+  expect(await Routine.findById(routine.id).lean()).toMatchObject({
+    isArchived: status !== "active", isAvailableForTraining: status === "active",
+  });
+});
+
+
+test("conserva la evaluación anterior con un plan activo y rechaza enviarla antes del cierre", async () => {
+  const settings = { ...policy({ finalEvaluation: { enabled: true } }), useCoachDefaults: false };
+  const previous = await TrainingPlan.create({
+    name: "Primer bloque", athleteId: athlete.id, coachId: coach.id,
+    startDate: "2026-09-01", durationWeeks: 4, status: "completed", followUp: settings,
+    weeklySchedule: plan.weeklySchedule,
+  });
+  await TrainingPlan.updateOne({ _id: plan.id }, { $set: { followUp: settings } });
+  const as = (method, path) => request(app)[method](path).set("Authorization", token(athlete));
+  const initial = await as("get", "/api/dashboard/bootstrap/core?today=2026-10-29").expect(200);
+  expect(initial.body.activePlan._id).toBe(plan.id);
+  expect(initial.body.followUp.missions).toContainEqual(expect.objectContaining({
+    type: "final_evaluation", planId: previous.id, planName: "Primer bloque", completed: false,
+  }));
+  const evaluate = (planId) => as("post", "/api/assessments/final")
+    .send({ planId, answers: { progress: 4, goalReached: "partly" } });
+  await evaluate(plan.id).expect(409);
+  await evaluate(previous.id).expect(201);
+  const day = trainingPlanDayBoundary().toISOString().slice(0, 10);
+  const after = await as("get", `/api/dashboard/bootstrap/core?today=${day}`).expect(200);
+  expect(after.body.followUp.missions).toContainEqual(expect.objectContaining({
+    planId: previous.id, completed: true,
+  }));
+});
+
+test("filtra y pagina el historial completo, incluidos registros fuera de la ficha", async () => {
+  const entries = Array.from({ length: 16 }, (_, i) => ({
+    ownerId: athlete.id,
+    dateKey: `2026-10-${String(i + 1).padStart(2, "0")}`,
+    weightKg: 70 + i,
+    recordedBy: athlete.id,
+  }));
+  await WeightEntry.insertMany(entries);
+  const path = `/api/coach/athletes/${athlete.id}/follow-up/weights`;
+  const read = (query) => request(app).get(path + query).set("Authorization", token(coach));
+  const historic = await read("?from=2026-10-01&to=2026-10-03").expect(200);
+  expect(historic.body.total).toBe(3);
+  expect(historic.body.items.map((record) => record.weightKg)).toEqual([72, 71, 70]);
+  const page = await read("?page=2").expect(200);
+  expect(page.body.items).toHaveLength(6);
+  expect(page.body.items.at(-1).previousWeightKg).toBe(73);
+  await request(app).get(path).set("Authorization", token(athlete)).expect(403);
+});
+
+test("una revisión atrasada se conserva y el coach puede registrarla sin cambiar el plan", async () => {
+  const day = trainingPlanDayBoundary();
+  const start = new Date(day);
+  start.setUTCDate(start.getUTCDate() - 10);
+  const current = await TrainingPlan.findById(plan.id);
+  current.startDate = start;
+  current.followUp = { ...policy({ review: { enabled: true, intervalWeeks: 1, leadDays: 1 } }), useCoachDefaults: false };
+  await current.save();
+  const path = `/api/coach/athletes/${athlete.id}`;
+  const as = (method, endpoint) => request(app)[method](endpoint).set("Authorization", token(coach));
+  const result = await as("get", `${path}/overview`).expect(200);
+  const review = result.body.plans[0].review;
+  expect(review).toMatchObject({ daysRemaining: -4, inWindow: true });
+  const send = () => as("post", `${path}/plans/${plan.id}/review`).send({ dueDate: review.dueDate });
+  await send().expect(200);
+  await send().expect(200);
+  const updated = await as("get", `${path}/overview`).expect(200);
+  expect(updated.body.plans[0].review).toMatchObject({ daysRemaining: 3, inWindow: false });
+  expect(updated.body.plans[0].status).toBe("active");
 });

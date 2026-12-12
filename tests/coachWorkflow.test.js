@@ -185,11 +185,26 @@ describe("coach workflow", () => {
       "weight",
       "photos",
       "measurements",
-      "final_evaluation",
     ]);
     expect(missions.find((mission) => mission.type === "photos").required).toBe(
       false,
     );
+  });
+
+  test("no pide check-in de entrenamiento en una pausa del ciclo", () => {
+    const plan = {
+      status: "active", scheduleMode: "sequential_cycle", startDate: "2026-09-01",
+      weeklySchedule: [{ type: "training" }, { type: "rest" }],
+      cycleProgress: { currentIndex: 1 },
+    };
+    const input = {
+      plan, todayKey: "2026-09-09",
+      followUp: normalizeFollowUp({ checkIn: { enabled: true, cadence: "workout_days" } }),
+    };
+    expect(buildTrackingMissions(input).some((mission) => mission.type === "check_in")).toBe(false);
+    expect(buildTrackingMissions({ ...input, trainedToday: true })).toContainEqual(expect.objectContaining({ type: "check_in", completed: false }));
+    plan.cycleProgress.currentIndex = 0;
+    expect(buildTrackingMissions(input)).toContainEqual(expect.objectContaining({ type: "check_in", completed: false }));
   });
 
   test("mantiene pendiente la evaluación final si el plan fue completado antes de su fecha final", () => {

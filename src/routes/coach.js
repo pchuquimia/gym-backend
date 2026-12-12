@@ -30,10 +30,12 @@ import {
   isFuturePlan,
   syncTrainingPlanLifecycle,
 } from "../utils/trainingPlanLifecycle.js";
+import { parseTrainingPlanDate, trainingPlanDayBoundary } from "../utils/trainingPlanDate.js";
 import { transitionAthleteCoach } from "../utils/coachAssignment.js";
 import {
   buildAssistedPlanDraft,
   buildWeeklyReport,
+  buildPlanAdherence,
   dateKey,
   shiftDateKey,
 } from "../utils/coachPremium.js";
@@ -45,6 +47,8 @@ import {
 } from "../utils/coachCode.js";
 import {
   defaultCoachWorkflow,
+  getCoachCheckInStatus,
+  getPlanReview,
   normalizeFollowUp,
   normalizeIntakeQuestions,
   resolvePlanFollowUp,
@@ -112,26 +116,26 @@ router.get("/invitations/:token", async (req, res, next) => {
   try {
     const token = normalizeInvitationToken(req.params.token);
     if (!token) {
-      return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+      return res.status(404).json({ error: "Invitación no encontrada" });
     }
     const invitation = await CoachInvitation.findOne({
       tokenHash: invitationTokenHash(token),
     }).lean();
     if (!invitation) {
-      return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+      return res.status(404).json({ error: "Invitación no encontrada" });
     }
     if (invitation.status !== "pending") {
       return res.status(410).json({
         error:
           invitation.status === "accepted"
-            ? "Esta invitaciÃ³n ya fue utilizada"
-            : "Esta invitaciÃ³n fue cancelada",
+            ? "Esta invitación ya fue utilizada"
+            : "Esta invitación fue cancelada",
         code: `INVITATION_${invitation.status.toUpperCase()}`,
       });
     }
     if (new Date(invitation.expiresAt).getTime() <= Date.now()) {
       return res.status(410).json({
-        error: "Esta invitaciÃ³n ha vencido",
+        error: "Esta invitación ha vencido",
         code: "INVITATION_EXPIRED",
       });
     }
@@ -146,7 +150,7 @@ router.get("/invitations/:token", async (req, res, next) => {
     if (!coach) {
       return res
         .status(410)
-        .json({ error: "Esta invitaciÃ³n ya no estÃ¡ disponible" });
+        .json({ error: "Esta invitación ya no está disponible" });
     }
     res.set("Cache-Control", "private, no-store");
     return res.json({
@@ -321,12 +325,12 @@ router.post(
     try {
       const token = normalizeInvitationToken(req.params.token);
       if (!token) {
-        return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+        return res.status(404).json({ error: "Invitación no encontrada" });
       }
       const tokenHash = invitationTokenHash(token);
       const invitation = await CoachInvitation.findOne({ tokenHash }).lean();
       if (!invitation) {
-        return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+        return res.status(404).json({ error: "Invitación no encontrada" });
       }
       if (
         invitation.status !== "pending" ||
@@ -335,11 +339,12 @@ router.post(
         return res.status(410).json({
           error:
             invitation.status === "accepted"
-              ? "Esta invitaciÃ³n ya fue utilizada"
+              ? "Esta invitación ya fue utilizada"
               : invitation.status === "revoked"
-                ? "Esta invitaciÃ³n fue cancelada"
-                : "Esta invitaciÃ³n ha vencido",
-          code: "INVITATION_UNAVAILABLE",
+                ? "Esta invitación fue cancelada"
+                : "Esta invitación ha vencido",
+          code: invitation.status === "pending"
+            ? "INVITATION_EXPIRED" : `INVITATION_${invitation.status.toUpperCase()}`,
         });
       }
       const athlete = await User.findById(
@@ -360,7 +365,7 @@ router.post(
       if (!coach) {
         return res
           .status(410)
-          .json({ error: "Esta invitaciÃ³n ya no estÃ¡ disponible" });
+          .json({ error: "Esta invitación ya no está disponible" });
       }
       const previousCoachId = String(athlete.assignedTrainerId || "");
       const nextCoachId = String(coach._id);
@@ -393,7 +398,7 @@ router.post(
       );
       if (!claimedInvitation) {
         return res.status(409).json({
-          error: "Esta invitaciÃ³n acaba de ser utilizada",
+          error: "Esta invitación acaba de ser utilizada",
           code: "INVITATION_ALREADY_CLAIMED",
         });
       }
@@ -482,7 +487,6 @@ router.get(
         expiresAt: { $gt: new Date() },
       })
         .sort({ createdAt: -1 })
-        .limit(10)
         .lean();
       res.set("Cache-Control", "private, no-store");
       return res.json(
@@ -529,7 +533,7 @@ router.delete(
   async (req, res, next) => {
     try {
       if (!/^[a-f\d]{24}$/i.test(String(req.params.invitationId || ""))) {
-        return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+        return res.status(404).json({ error: "Invitación no encontrada" });
       }
       const invitation = await CoachInvitation.findOneAndUpdate(
         {
@@ -541,7 +545,7 @@ router.delete(
         { new: true },
       );
       if (!invitation) {
-        return res.status(404).json({ error: "InvitaciÃ³n no encontrada" });
+        return res.status(404).json({ error: "Invitación no encontrada" });
       }
       return res.json({ ok: true });
     } catch (error) {
@@ -644,10 +648,10 @@ const getAthlete = async (coachId, athleteId) =>
 
 const requestToday = (value) => {
   const candidate = String(value || "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(candidate)) return dateKey();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(candidate)) return dateKey(trainingPlanDayBoundary());
   return dateKey(`${candidate}T12:00:00.000Z`) === candidate
     ? candidate
-    : dateKey();
+    : dateKey(trainingPlanDayBoundary());
 };
 
 router.get("/notifications", async (req, res, next) => {
@@ -738,7 +742,7 @@ router.get(
             attention: 0,
             onTrack: 0,
             sessionsThisWeek: 0,
-            adherence: 0,
+            adherence: null,
           },
           alerts: [],
           athletes: [],
@@ -772,7 +776,7 @@ router.get(
               date: { $gte: historyFrom },
             })
               .select(
-                "ownerId date routineName durationSeconds totalVolume volumeBreakdown exercises",
+                "ownerId date routineName durationSeconds totalVolume volumeBreakdown exercises routineId trainingPlanId trainingPlanSlotId scheduleOverride",
               )
               .lean(),
             TrainingPlan.find({
@@ -782,18 +786,9 @@ router.get(
             })
               .sort({ status: 1, updatedAt: -1 })
               .lean(),
-            TrainingPlan.aggregate([
-              {
-                $match: {
-                  athleteId: { $in: athleteIds },
-                  coachId: req.user.id,
-                  status: "completed",
-                },
-              },
-              { $sort: { athleteId: 1, updatedAt: -1 } },
-              { $group: { _id: "$athleteId", plan: { $first: "$$ROOT" } } },
-              { $replaceRoot: { newRoot: "$plan" } },
-            ]),
+            TrainingPlan.find({
+              athleteId: { $in: athleteIds }, coachId: req.user.id, status: "completed",
+            }).sort({ endDate: 1, _id: 1 }).select("name athleteId endDate followUp").lean(),
             AthleteCheckIn.aggregate([
               { $match: { athleteId: { $in: athleteIds } } },
               { $sort: { athleteId: 1, dateKey: -1, updatedAt: -1 } },
@@ -845,13 +840,13 @@ router.get(
           planByAthlete.set(key, plan);
         }
       });
-      const completedPlanByAthlete = new Map();
-      completedPlans.forEach((plan) => {
-        const key = String(plan.athleteId);
-        if (!completedPlanByAthlete.has(key)) {
-          completedPlanByAthlete.set(key, plan);
-        }
-      });
+      const completedPlansByAthlete = new Map();
+      for (const plan of completedPlans) {
+        const id = String(plan.athleteId);
+        const completed = completedPlansByAthlete.get(id) || [];
+        completed.push(plan);
+        completedPlansByAthlete.set(id, completed);
+      }
       const assessmentByPlan = new Map(
         finalAssessments.map((assessment) => [
           String(assessment.planId),
@@ -901,6 +896,7 @@ router.get(
           );
           report.alerts.unshift({
             code: "plan_draft",
+            planId: String(athletePlan._id),
             severity: "medium",
             title: "Planificación en borrador",
             detail: `Continúa ${athletePlan.name} y asígnala cuando esté completa.`,
@@ -910,71 +906,47 @@ router.get(
         const reviewPolicy = operationalPlan
           ? resolvePlanFollowUp(operationalPlan, coachWorkflow).review
           : null;
-        if (operationalPlan && reviewPolicy?.enabled) {
-          const start = new Date(operationalPlan.startDate);
-          const today = new Date(`${todayKey}T12:00:00.000Z`);
-          start.setUTCHours(12, 0, 0, 0);
-          const elapsedWeeks = Math.max(
-            0,
-            Math.floor((today - start) / (7 * 86400000)),
-          );
-          const reviewWeek = Math.min(
-            Number(operationalPlan.durationWeeks || 1),
-            (Math.floor(elapsedWeeks / reviewPolicy.intervalWeeks) + 1) *
-              reviewPolicy.intervalWeeks,
-          );
-          const reviewDate = new Date(start);
-          reviewDate.setUTCDate(reviewDate.getUTCDate() + reviewWeek * 7 - 1);
-          const daysUntilReview = Math.ceil((reviewDate - today) / 86400000);
-          if (
-            daysUntilReview >= 0 &&
-            daysUntilReview <= reviewPolicy.leadDays
-          ) {
-            report.alerts.unshift({
-              code: "plan_review_due",
-              severity: "medium",
-              title:
-                daysUntilReview === 0
-                  ? "Revisión del plan hoy"
-                  : `Revisión del plan en ${daysUntilReview} días`,
-              detail:
-                "Revisa evaluación, fotos, medidas y adherencia antes del siguiente bloque.",
-            });
-            if (report.priority === "normal") report.priority = "medium";
-          }
+        const review = getPlanReview(operationalPlan, reviewPolicy, todayKey);
+        if (review?.inWindow) {
+          report.alerts.unshift({
+            code: "plan_review_due",
+            severity: "medium",
+            planId: String(operationalPlan._id),
+            dueDate: review.dueDate,
+            title: review.daysRemaining < 0
+              ? "Revisión del plan atrasada"
+              : review.daysRemaining === 0
+                ? "Revisión del plan hoy"
+                : `Revisión del plan en ${review.daysRemaining} días`,
+            detail: "Revisa los registros y el rendimiento del plan.",
+          });
         }
-        const completedPlan = completedPlanByAthlete.get(id) || null;
-        const completedPlanPolicy = completedPlan
-          ? resolvePlanFollowUp(completedPlan, coachWorkflow)
-          : null;
-        if (completedPlan && completedPlanPolicy?.finalEvaluation?.enabled) {
-          const assessment = assessmentByPlan.get(String(completedPlan._id));
-          if (!assessment) {
-            report.alerts.unshift({
-              code: "final_evaluation_pending",
-              severity: "medium",
-              title: "Evaluación final pendiente",
-              detail: `El alumno debe cerrar ${completedPlan.name} antes del siguiente bloque.`,
-            });
-            if (report.priority === "normal") report.priority = "medium";
-          } else {
-            const submittedAt = new Date(
-              `${String(assessment.dateKey).slice(0, 10)}T12:00:00.000Z`,
-            );
-            const daysSinceSubmission = Math.floor(
-              (new Date(`${todayKey}T12:00:00.000Z`) - submittedAt) / 86400000,
-            );
-            if (daysSinceSubmission >= 0 && daysSinceSubmission <= 7) {
-              report.alerts.unshift({
-                code: "final_evaluation_received",
-                severity: "medium",
-                title: "Evaluación final recibida",
-                detail: `Revisa las respuestas de ${completedPlan.name} y prepara el siguiente bloque.`,
-              });
-              if (report.priority === "normal") report.priority = "medium";
-            }
-          }
+        const completed = (completedPlansByAthlete.get(id) || []).filter(
+          (plan) => resolvePlanFollowUp(plan, coachWorkflow).finalEvaluation.enabled,
+        );
+        const pending = completed.find((plan) => !assessmentByPlan.has(String(plan._id)));
+        const received = completed.map((plan) => ({ plan, assessment: assessmentByPlan.get(String(plan._id)) }))
+          .filter(({ assessment }) => assessment?.dateKey >= shiftDateKey(todayKey, -6) && assessment.dateKey <= todayKey)
+          .sort((left, right) => right.assessment.dateKey.localeCompare(left.assessment.dateKey))[0];
+        if (pending) {
+          report.alerts.unshift({
+            code: "final_evaluation_pending",
+            severity: "medium",
+            planId: String(pending._id),
+            title: "Evaluación final pendiente",
+            detail: `Falta la evaluación de «${pending.name}».`,
+          });
         }
+        if (received) {
+          report.alerts.unshift({
+            code: "final_evaluation_received",
+            severity: "medium",
+            entityId: String(received.assessment._id),
+            title: "Evaluación final recibida",
+            detail: `Revisa las respuestas de «${received.plan.name}».`,
+          });
+        }
+        if (report.priority === "normal" && (review?.inWindow || pending || received)) report.priority = "medium";
         const sortedTrainings = [...athleteTrainings].sort((a, b) =>
           b.date.localeCompare(a.date),
         );
@@ -994,6 +966,7 @@ router.get(
             : null,
           weekly: report.current,
           adherence: report.adherence,
+          sessionsThisWeek: report.current.sessions,
           priority: report.priority,
           alerts: report.alerts,
           readiness: report.readiness,
@@ -1015,7 +988,7 @@ router.get(
             athleteName: athlete.name,
           })),
         )
-        .sort((left, right) => (left.severity === "high" ? -1 : 1));
+        .sort((left, right) => Number(right.severity === "high") - Number(left.severity === "high"));
       const totalTarget = enriched.reduce(
         (sum, athlete) => sum + athlete.adherence.target,
         0,
@@ -1028,14 +1001,13 @@ router.get(
         generatedAt: new Date().toISOString(),
         summary: {
           athletes: enriched.length,
-          attention: enriched.filter((athlete) => athlete.priority === "high")
-            .length,
+          attention: enriched.filter((athlete) => ["high", "medium"].includes(athlete.priority)).length,
           onTrack: enriched.filter((athlete) => athlete.priority === "normal")
             .length,
-          sessionsThisWeek: totalCompleted,
+          sessionsThisWeek: enriched.reduce((sum, athlete) => sum + athlete.sessionsThisWeek, 0),
           adherence: totalTarget
             ? Math.round(Math.min(1, totalCompleted / totalTarget) * 100)
-            : 0,
+            : null,
         },
         alerts: allAlerts.slice(0, 20),
         athletes: enriched,
@@ -1073,12 +1045,13 @@ router.get(
         return res.status(404).json({ error: "Atleta no encontrado" });
       const athleteId = String(athlete._id);
       const todayKey = requestToday(req.query.today);
+      await syncTrainingPlanLifecycle(athleteId);
       const from = shiftDateKey(todayKey, -34);
       const [trainings, activePlan, latestCheckIn] = await Promise.all([
         Training.find({ ownerId: athleteId, date: { $gte: from } })
           .sort({ date: -1 })
           .select(
-            "date durationSeconds totalVolume volumeBreakdown exercises routineName",
+            "date durationSeconds totalVolume volumeBreakdown exercises routineId trainingPlanId trainingPlanSlotId scheduleOverride routineName",
           )
           .lean(),
         TrainingPlan.findOne({
@@ -1435,6 +1408,98 @@ router.delete("/athletes/:athleteId/relationship", async (req, res, next) => {
   }
 });
 
+const followUpHistoryTypes = {
+  checkIns: { model: AthleteCheckIn },
+  weights: { model: WeightEntry, ownerField: "ownerId" },
+  measurements: { model: AthleteMeasurement },
+  photos: {
+    model: Photo,
+    ownerField: "ownerId",
+    dateField: "date",
+    filter: { type: { $ne: "profile" }, visibility: "coach" },
+    fields: "date view label contentStatus",
+  },
+  assessments: { model: AthleteAssessment },
+};
+
+router.get("/athletes/:athleteId/follow-up/:type", async (req, res, next) => {
+  try {
+    const type = req.params.type;
+    if (!Object.hasOwn(followUpHistoryTypes, type)) return res.status(404).json({ error: "Registro no disponible" });
+    const athlete = await getAthlete(req.user.id, req.params.athleteId);
+    if (!athlete) return res.status(404).json({ error: "Atleta no encontrado" });
+    const { model, ownerField = "athleteId", dateField = "dateKey", filter: extraFilter, fields } = followUpHistoryTypes[type];
+    const { from, to, recordId } = req.query;
+    const isDateKey = (value) => typeof value === "string" && value.length === 10 && parseTrainingPlanDate(value);
+    if ((from && !isDateKey(from)) || (to && !isDateKey(to)) || (from && to && from > to)) {
+      return res.status(400).json({ error: "Revisa el intervalo de fechas." });
+    }
+    if (recordId && !/^[\da-f]{24}$/i.test(String(recordId))) {
+      return res.status(404).json({ error: "Registro no disponible" });
+    }
+    const limit = 6;
+    const page = Math.max(1, Math.min(10000, Math.trunc(Number(req.query.page) || 1)));
+    const ownerFilter = { [ownerField]: String(athlete._id), ...extraFilter };
+    const filter = {
+      ...ownerFilter,
+      ...((from || to) && { [dateField]: { ...(from && { $gte: from }), ...(to && { $lte: to }) } }),
+      ...(recordId && { _id: String(recordId) }),
+    };
+    const query = model.find(filter).sort({ [dateField]: -1, _id: -1 }).skip((page - 1) * limit).limit(limit);
+    if (fields) query.select(fields);
+    const [rows, total] = await Promise.all([query.lean(), model.countDocuments(filter)]);
+    let items = rows;
+    if (type === "weights" && rows.length) {
+      const last = rows.at(-1);
+      const previous = await WeightEntry.findOne({
+        ...ownerFilter,
+        $or: [{ dateKey: { $lt: last.dateKey } }, { dateKey: last.dateKey, _id: { $lt: last._id } }],
+      }).sort({ dateKey: -1, _id: -1 }).select("weightKg").lean();
+      items = rows.map((record, index) => ({
+        ...record, previousWeightKg: rows[index + 1]?.weightKg ?? previous?.weightKg ?? null,
+      }));
+    }
+    if (type === "assessments" && rows.length) {
+      const plans = await TrainingPlan.find({ athleteId: String(athlete._id), _id: { $in: rows.map((row) => row.planId).filter((id) => /^[\da-f]{24}$/i.test(id)) } }, "name").lean();
+      const names = new Map(plans.map((plan) => [String(plan._id), plan.name]));
+      items = rows.map((record) => ({ ...record, planName: names.get(record.planId) }));
+    }
+    res.set("Cache-Control", "private, no-store");
+    res.json({ items, total, page, limit });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/athletes/:athleteId/plans/:planId/review", async (req, res, next) => {
+  try {
+    const athlete = await getAthlete(req.user.id, req.params.athleteId);
+    if (!athlete) return res.status(404).json({ error: "Atleta no encontrado" });
+    const filter = { _id: req.params.planId, athleteId: String(athlete._id), coachId: req.user.id, status: "active" };
+    const [plan, settings] = await Promise.all([
+      TrainingPlan.findOne(filter).lean(),
+      CoachWorkflowSettings.findOne({ coachId: req.user.id }).lean(),
+    ]);
+    if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
+    const dueDate = req.body.dueDate;
+    if (dueDate === plan.coachReview?.throughDate) return res.json({ reviewed: true });
+    const review = getPlanReview(plan, resolvePlanFollowUp(plan, settings).review, dateKey(trainingPlanDayBoundary()));
+    if (!review?.inWindow || review.dueDate !== dueDate) {
+      return res.status(409).json({ error: "La fecha de revisión cambió. Actualiza la ficha." });
+    }
+    const updated = await TrainingPlan.updateOne(
+      { ...filter, updatedAt: plan.updatedAt },
+      { $set: { coachReview: { throughDate: review.dueDate, reviewedAt: new Date() } } },
+      { timestamps: false },
+    );
+    if (!updated.matchedCount) return res.status(409).json({ error: "El plan cambió. Actualiza la ficha." });
+    await bumpCacheVersion(`coach-portfolio:${req.user.id}`);
+    res.json({ reviewed: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/athletes/:athleteId/overview", async (req, res, next) => {
   try {
     const athlete = await measureDatabase(res, () =>
@@ -1463,6 +1528,11 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
         ]),
       { operations: 2 },
     );
+    const todayKey = requestToday(req.query.today);
+    const weekday = new Date(todayKey + "T12:00:00Z").getUTCDay() || 7;
+    const weekStart = shiftDateKey(todayKey, 1 - weekday);
+    const activityStart = shiftDateKey(todayKey, -27);
+    const activePlan = plans.find((plan) => plan.status === "active");
     const editablePlanIds = plans
       .filter((plan) =>
         ["draft", "scheduled", "active", "paused"].includes(plan.status),
@@ -1477,6 +1547,7 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
       weights,
       photos,
       followUpCounts,
+      periodTrainings,
     ] = await measureDatabase(
       res,
       () =>
@@ -1497,7 +1568,7 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
             .sort({ date: -1, createdAt: -1 })
             .limit(12)
             .select(
-              "date routineId routineName durationSeconds totalVolume sessionType supervisedBy exercises",
+              "date routineId routineName durationSeconds durationOverrideSeconds totalVolume sessionType supervisedBy exercises",
             )
             .lean(),
           AthleteMeasurement.find({ athleteId: ownerId })
@@ -1529,8 +1600,11 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
             Photo.countDocuments({ ownerId, type: { $ne: "profile" }, visibility: "coach" }),
             AthleteAssessment.countDocuments({ athleteId: ownerId }),
           ]).then(([checkIns, weights, measurements, photos, assessments]) => ({ checkIns, weights, measurements, photos, assessments })),
+          Training.find({ ownerId, date: { $gte: activityStart, $lte: todayKey } })
+            .select("date routineName durationSeconds durationOverrideSeconds routineId trainingPlanId trainingPlanSlotId scheduleOverride")
+            .lean(),
         ]),
-      { operations: 12 },
+      { operations: 13 },
     );
 
     const totalVolume = recentTrainings.reduce(
@@ -1542,9 +1616,24 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
       athlete: { ...athlete, id: ownerId },
       routines,
       recentTrainings,
+      weeklyActivity: {
+        from: weekStart,
+        to: todayKey,
+        sessions: periodTrainings.filter((session) => session.date >= weekStart),
+        adherence: buildPlanAdherence(activePlan, periodTrainings, weekStart, todayKey),
+      },
+      recentAdherence: buildPlanAdherence(activePlan, periodTrainings, activityStart, todayKey),
+      checkInStatus: getCoachCheckInStatus({
+        plan: activePlan, policy: activePlan && resolvePlanFollowUp(activePlan, coachWorkflow).checkIn,
+        todayKey, checkIn: checkIns.find((entry) => entry.dateKey === todayKey),
+        trainedToday: Boolean(activePlan && periodTrainings.some(
+          (session) => session.date === todayKey && session.trainingPlanId === String(activePlan._id),
+        )),
+      }),
       plans: plans.map((plan) => ({
         ...plan,
         effectiveFollowUp: resolvePlanFollowUp(plan, coachWorkflow),
+        review: getPlanReview(plan, resolvePlanFollowUp(plan, coachWorkflow).review, todayKey),
       })),
       followUpRecords: {
         counts: followUpCounts,
@@ -1611,8 +1700,8 @@ router.post("/athletes/:athleteId/plans", async (req, res, next) => {
     const level = PLAN_LEVELS.includes(req.body.level)
       ? req.body.level
       : "beginner";
-    const startDate = req.body.startDate ? new Date(req.body.startDate) : null;
-    if (!startDate || Number.isNaN(startDate.getTime())) {
+    const startDate = parseTrainingPlanDate(req.body.startDate);
+    if (!startDate) {
       return res.status(400).json({ error: "Selecciona una fecha de inicio" });
     }
     const nextStatus = "draft";
@@ -1811,6 +1900,9 @@ router.patch(
           : requestedStatus;
 
       if (["active", "scheduled"].includes(status)) {
+        if (plan.endDate && plan.endDate < trainingPlanDayBoundary()) {
+          return res.status(409).json({ error: "La fecha de fin ya pasó. Actualiza las fechas del plan." });
+        }
         const incompleteDays = (plan.weeklySchedule || []).filter(
           (day) => day.type === "training" && !day.routineId,
         );
@@ -1921,13 +2013,18 @@ router.put("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
     const level = PLAN_LEVELS.includes(req.body.level)
       ? req.body.level
       : plan.level;
-    const startDate = req.body.startDate ? new Date(req.body.startDate) : null;
-    if (!startDate || Number.isNaN(startDate.getTime())) {
+    const startDate = parseTrainingPlanDate(req.body.startDate);
+    if (!startDate) {
       return res.status(400).json({ error: "Selecciona una fecha de inicio" });
     }
     const hasCompleteRoutines = schedule
       .filter((day) => day.type === "training")
       .every((day) => day.sourceRoutineId);
+    if (!hasCompleteRoutines && ["active", "scheduled"].includes(plan.status)) {
+      return res.status(409).json({
+        error: "Asigna una rutina a cada sesión antes de guardar. La planificación publicada sigue vigente.",
+      });
+    }
     const nextStatus = hasCompleteRoutines ? plan.status : "draft";
 
     const sourceIds = [

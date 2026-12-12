@@ -24,26 +24,28 @@ import NutritionPlan from "../models/NutritionPlan.js";
 import NutritionDay from "../models/NutritionDay.js";
 import CoachMessage from "../models/CoachMessage.js";
 import UserNotification from "../models/UserNotification.js";
+import { invalidateAuthenticationUser } from "./authenticationUserCache.js";
 import {
   processPhotoAssetCleanupJobs,
   queuePhotoAssetCleanup,
 } from "./photoAssetCleanupService.js";
 
-export const deleteAccountData = async (userId) => {
-  const user = await User.findById(userId, "role assignedTrainerId").lean();
-  if (!user) return null;
-
-  const ownerId = user._id.toString();
-  const formerCoachId =
-    user.role === "Cliente" && user.assignedTrainerId
-      ? String(user.assignedTrainerId)
-      : null;
+export const deleteAccountData = async (userId, { testAccountOwnerId, replaceAccount } = {}) => {
+  const ownerId = String(userId);
   const dbSession = await User.startSession();
   const deleted = {};
   let photoCleanupJobs = [];
+  let formerCoachId;
+  let accountFound = false;
 
   try {
     await dbSession.withTransaction(async () => {
+      const filter = { _id: userId };
+      if (testAccountOwnerId) Object.assign(filter, { testAccountOwnerId, role: "Cliente" });
+      const user = await User.findOne(filter, "role assignedTrainerId").session(dbSession).lean();
+      accountFound = Boolean(user);
+      if (!user) return;
+      formerCoachId = user.role === "Cliente" ? user.assignedTrainerId : null;
       const storedPhotos = await Photo.find({ ownerId })
         .session(dbSession)
         .lean();
@@ -51,7 +53,7 @@ export const deleteAccountData = async (userId) => {
         session: dbSession,
       });
 
-      if (formerCoachId) {
+      if (formerCoachId && !testAccountOwnerId) {
         await CoachNotification.create(
           [
             {
@@ -171,11 +173,14 @@ export const deleteAccountData = async (userId) => {
         { session: dbSession, runValidators: true },
       );
 
-      await User.deleteOne({ _id: ownerId }, { session: dbSession });
+      await User.deleteOne(filter, { session: dbSession });
+      if (replaceAccount) await replaceAccount(dbSession);
     });
   } finally {
     await dbSession.endSession();
   }
+  if (!accountFound) return null;
+  invalidateAuthenticationUser(ownerId);
 
   const photoCleanup = await processPhotoAssetCleanupJobs({
     ids: photoCleanupJobs.map((job) => job._id),
@@ -183,7 +188,8 @@ export const deleteAccountData = async (userId) => {
 
   return {
     deleted,
-    coachNotified: Boolean(formerCoachId),
+    coachNotified: Boolean(formerCoachId && !testAccountOwnerId),
+    ...(testAccountOwnerId ? { formerCoachId } : {}),
     photoCleanupPending: photoCleanup.pending,
   };
 };

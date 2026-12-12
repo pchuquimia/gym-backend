@@ -4,15 +4,12 @@ import TrainingPlan from "../models/TrainingPlan.js";
 import { ensureCanAccessOwner, protect } from "../middleware/authMiddleware.js";
 import { bumpCacheVersion } from "../services/cacheService.js";
 import CoachNotification from "../models/CoachNotification.js";
+import CoachWorkflowSettings from "../models/CoachWorkflowSettings.js";
+import { resolvePlanFollowUp } from "../utils/coachWorkflow.js";
+import { trainingPlanDayBoundary } from "../utils/trainingPlanDate.js";
+import { syncTrainingPlanLifecycle } from "../utils/trainingPlanLifecycle.js";
 
 const router = Router();
-const localDateKey = () => {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-};
-
 router.use(protect);
 
 router.get("/", async (req, res, next) => {
@@ -37,12 +34,20 @@ router.post("/final", async (req, res, next) => {
     if (!(await ensureCanAccessOwner(req, athleteId))) {
       return res.status(403).json({ error: "No autorizado" });
     }
+    if (athleteId !== String(req.user.id) || !req.user.assignedTrainerId) {
+      return res.status(403).json({ error: "Solo el alumno vinculado puede enviar su evaluación." });
+    }
+    await syncTrainingPlanLifecycle(athleteId);
     const plan = await TrainingPlan.findOne({
       _id: String(req.body.planId || ""),
       athleteId,
-      coachId: { $ne: null },
+      coachId: String(req.user.assignedTrainerId),
     }).lean();
     if (!plan) return res.status(404).json({ error: "Plan no encontrado" });
+    const settings = await CoachWorkflowSettings.findOne({ coachId: plan.coachId }).lean();
+    if (plan.status !== "completed" || !resolvePlanFollowUp(plan, settings).finalEvaluation.enabled) {
+      return res.status(409).json({ error: "La evaluación se habilita al completar el plan y si tu coach la asignó." });
+    }
     const progress = Number(req.body.answers?.progress);
     const goalReached = String(req.body.answers?.goalReached || "");
     if (!Number.isInteger(progress) || progress < 1 || progress > 5) {
@@ -63,7 +68,7 @@ router.post("/final", async (req, res, next) => {
       {
         $set: {
           coachId: String(plan.coachId),
-          dateKey: String(req.body.dateKey || localDateKey()),
+          dateKey: trainingPlanDayBoundary().toISOString().slice(0, 10),
           answers: {
             progress,
             goalReached,

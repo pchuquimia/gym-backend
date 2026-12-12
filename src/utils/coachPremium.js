@@ -161,44 +161,68 @@ const resolveWorkloadBasis = (...summaries) => {
       };
 };
 
-const plannedSessionsInRange = (activePlan, from, to) => {
-  if (!activePlan) return null;
-  const planFrom = dateKey(activePlan.startDate || from);
-  const planTo = dateKey(activePlan.endDate || to);
-  const effectiveFrom = planFrom && planFrom > from ? planFrom : from;
-  const effectiveTo = planTo && planTo < to ? planTo : to;
-  if (effectiveFrom > effectiveTo) return null;
-  const schedule = Array.isArray(activePlan.weeklySchedule)
-    ? activePlan.weeklySchedule
-    : [];
-  if (activePlan.scheduleMode === "fixed" && schedule.length) {
-    const plannedDays = new Set(
-      schedule
-        .filter((day) => day.type === "training")
-        .map((day) => Number(day.dayIndex)),
-    );
-    let count = 0;
-    for (
-      let current = effectiveFrom;
-      current <= effectiveTo;
-      current = shiftDateKey(current, 1)
-    ) {
-      const day = new Date(`${current}T12:00:00.000Z`).getUTCDay();
-      const mondayIndex = day === 0 ? 7 : day;
-      if (plannedDays.has(mondayIndex)) count += 1;
+const getPlanAdherence = (plan, trainings, from, to) => {
+  const empty = {
+    adherence: { completed: 0, target: 0, percentage: null, available: false },
+    missedSessions: [],
+  };
+  if (!plan || (plan.status && plan.status !== "active")) return empty;
+  const start = dateKey(plan.startDate || from);
+  const end = dateKey(plan.endDate || to);
+  const effectiveFrom = start > from ? start : from;
+  const effectiveTo = end < to ? end : to;
+  if (effectiveFrom > effectiveTo) return empty;
+  const slots = (plan.weeklySchedule || []).filter((slot) => slot.type === "training");
+  const planId = String(plan._id || plan.id || "");
+  const sessions = trainings.filter((session) =>
+    planId && String(session.trainingPlanId || "") === planId &&
+    session.date >= start && session.date <= to && session.date <= end,
+  );
+  let target = 0;
+  let completed = 0;
+  const missedSessions = [];
+  if (plan.scheduleMode === "fixed") {
+    const slotsByDay = new Map(slots.map((slot) => [Number(slot.dayIndex), slot]));
+    const done = new Set(sessions.flatMap((session) => {
+      const date = session.scheduleOverride?.acknowledged
+        ? session.scheduleOverride.scheduledDate || session.date
+        : session.date;
+      const weekday = new Date(`${date}T12:00:00.000Z`).getUTCDay() || 7;
+      const slot = slotsByDay.get(weekday);
+      if (!slot) return [];
+      const matchesSlot = session.trainingPlanSlotId
+        ? String(session.trainingPlanSlotId) === String(slot.slotId)
+        : slot.routineId && String(session.routineId || "") === String(slot.routineId);
+      return matchesSlot ? [date] : [];
+    }));
+    for (let date = effectiveFrom; date <= effectiveTo; date = shiftDateKey(date, 1)) {
+      const weekday = new Date(`${date}T12:00:00.000Z`).getUTCDay() || 7;
+      const slot = slotsByDay.get(weekday);
+      if (!slot) continue;
+      target += 1;
+      if (done.has(date)) completed += 1;
+      else missedSessions.push({ date, focus: slot.focus || "Entrenamiento" });
     }
-    return count;
+  } else {
+    // Sequential plans advance with training and have no dated occurrences to miss.
+    return empty;
   }
-  const frequency = finite(activePlan.frequencyTarget);
-  if (!frequency) return null;
-  const activeDays = daysBetween(effectiveFrom, effectiveTo) + 1;
-  return Math.max(1, Math.ceil((frequency * activeDays) / 7));
+  return {
+    adherence: {
+      completed,
+      target,
+      percentage: target ? round((completed / target) * 100) : null,
+      available: target > 0,
+    },
+    missedSessions,
+  };
 };
 
-const percentChange = (current, previous) => {
-  if (!previous) return current ? 100 : 0;
-  return round(((current - previous) / previous) * 100);
-};
+export const buildPlanAdherence = (plan, trainings, from, to) =>
+  getPlanAdherence(plan, trainings, from, to).adherence;
+
+const percentChange = (current, previous) =>
+  previous > 0 ? round(((current - previous) / previous) * 100) : null;
 
 export const calculateReadiness = (input = {}) => {
   const sleep = clamp(finite(input.sleep), 1, 5);
@@ -254,31 +278,11 @@ export const buildWeeklyReport = ({
     previous.loadBreakdown[workloadBasis.valueKey],
   );
   const workloadChange = percentChange(currentWorkload, previousWorkload);
-  const plannedTarget = plannedSessionsInRange(
-    activePlan,
-    currentFrom,
-    todayKey,
-  );
-  const target =
-    plannedTarget === null
-      ? Math.max(1, current.sessions || 1)
-      : Math.max(0, plannedTarget);
-  const planStart = dateKey(activePlan?.startDate || currentFrom);
-  const planEnd = dateKey(activePlan?.endDate || todayKey);
-  const adherenceCompleted = activePlan
-    ? new Set(
-        currentTrainings
-          .filter(
-            (training) =>
-              (!planStart || training.date >= planStart) &&
-              (!planEnd || training.date <= planEnd),
-          )
-          .map((training) => training.date),
-      ).size
-    : current.sessions;
-  const adherence = target
-    ? round(Math.min(100, (adherenceCompleted / target) * 100))
-    : null;
+  const { adherence, missedSessions } = getPlanAdherence(activePlan, trainings, currentFrom, todayKey);
+  const planId = String(activePlan?._id || activePlan?.id || "");
+  const outsidePlan = currentTrainings.filter(
+    (session) => !planId || String(session.trainingPlanId || "") !== planId,
+  ).length;
   const sorted = [...trainings].sort((a, b) => b.date.localeCompare(a.date));
   const lastTrainingDate = sorted[0]?.date || null;
   const inactiveDays = lastTrainingDate
@@ -287,6 +291,8 @@ export const buildWeeklyReport = ({
   const planDaysRemaining = activePlan?.endDate
     ? daysBetween(todayKey, dateKey(activePlan.endDate))
     : null;
+  const checkInDate = dateKey(latestCheckIn?.dateKey || "");
+  const checkInIsRecent = Boolean(checkInDate && checkInDate >= currentFrom && checkInDate <= todayKey);
   const alerts = [];
   if (inactiveDays === null || inactiveDays >= 7) {
     alerts.push({
@@ -299,12 +305,12 @@ export const buildWeeklyReport = ({
       detail: "Conviene contactar al atleta y revisar barreras de adherencia.",
     });
   }
-  if (activePlan && adherence !== null && adherence < 60) {
+  if (activePlan && adherence.available && adherence.percentage < 60) {
     alerts.push({
       code: "low_adherence",
       severity: "high",
-      title: `Adherencia semanal de ${adherence}%`,
-      detail: `${adherenceCompleted} de ${target} sesiones planificadas.`,
+      title: `Adherencia semanal de ${adherence.percentage}%`,
+      detail: `${adherence.completed} de ${adherence.target} sesiones planificadas.`,
     });
   }
   if (!activePlan) {
@@ -317,17 +323,18 @@ export const buildWeeklyReport = ({
   } else if (planDaysRemaining !== null && planDaysRemaining <= 7) {
     alerts.push({
       code: "plan_ending",
+      planId,
       severity: "medium",
       title: "La planificacion finaliza pronto",
       detail: `${Math.max(0, planDaysRemaining)} dias restantes.`,
     });
   }
   if (
-    latestCheckIn?.readinessState === "recover" ||
-    latestCheckIn?.jointPain >= 4
+    checkInIsRecent && (latestCheckIn?.readinessState === "recover" || latestCheckIn?.jointPain >= 4)
   ) {
     alerts.push({
       code: "recovery",
+      entityId: latestCheckIn._id ? String(latestCheckIn._id) : undefined,
       severity: "high",
       title: "Recuperacion comprometida",
       detail: latestCheckIn?.painAreas?.length
@@ -339,7 +346,7 @@ export const buildWeeklyReport = ({
   const sessionChange = current.sessions - previous.sessions;
   const recommendation = alerts.some((item) => item.code === "recovery")
     ? "Ajustar la proxima sesion y confirmar el estado de las molestias."
-    : adherence !== null && adherence < 60
+    : adherence.available && adherence.percentage < 60
       ? "Reducir friccion: reprogramar las sesiones pendientes y confirmar disponibilidad."
       : workloadChange > 20
         ? `El trabajo medido por ${workloadBasis.label.toLowerCase()} subió con rapidez; mantener o progresar de forma conservadora.`
@@ -367,12 +374,10 @@ export const buildWeeklyReport = ({
       sessions: sessionChange,
       setsPercent: percentChange(current.sets, previous.sets),
     },
-    adherence: {
-      completed: adherenceCompleted,
-      target,
-      percentage: adherence,
-      available: target > 0,
-    },
+    adherence,
+    missedSessions,
+    adherenceBasis: !activePlan ? "no_plan" : activePlan.scheduleMode === "fixed" ? "calendar" : "cycle",
+    outsidePlan,
     lastTrainingDate,
     inactiveDays,
     readiness: latestCheckIn
@@ -380,6 +385,7 @@ export const buildWeeklyReport = ({
           score: latestCheckIn.readinessScore,
           state: latestCheckIn.readinessState,
           dateKey: latestCheckIn.dateKey,
+          stale: !checkInIsRecent,
         }
       : null,
     alerts,
@@ -425,7 +431,10 @@ export const buildAssistedPlanDraft = ({
       : trainings.length >= 12
         ? "intermediate"
         : "beginner";
-  const lowReadiness = latestCheckIn?.readinessState === "recover";
+  const todayKey = dateKey(today);
+  const checkInDate = dateKey(latestCheckIn?.dateKey || "");
+  const lowReadiness = latestCheckIn?.readinessState === "recover" &&
+    checkInDate >= shiftDateKey(todayKey, -6) && checkInDate <= todayKey;
   let routineIndex = 0;
   const weeklySchedule = Array.from({ length: 7 }, (_, index) => {
     const dayIndex = index + 1;

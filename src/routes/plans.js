@@ -147,7 +147,10 @@ router.get("/", async (req, res, next) => {
       req.user.role === "Cliente" &&
       req.user.trainingMode === "coach_managed"
     ) {
-      filter.status = { $in: ["active", "completed", "expired"] };
+      filter.$or = [
+        { status: { $in: ["active", "completed", "expired"] } },
+        { status: "scheduled", coachId: String(req.user.assignedTrainerId || "") },
+      ];
     }
     const plans = await TrainingPlan.find(filter)
       .sort({ status: 1, updatedAt: -1 })
@@ -161,10 +164,9 @@ router.get("/", async (req, res, next) => {
         ),
       ),
     );
-    const existingRoutineIds = new Set(
-      (await Routine.find({ _id: { $in: routineIds } }, "_id").lean()).map(
-        (routine) => String(routine._id),
-      ),
+    const routineNames = new Map(
+      (await Routine.find({ _id: { $in: routineIds }, ownerId: athleteId }, "name").lean())
+        .map((routine) => [String(routine._id), routine.name]),
     );
     const plansWithIntegrity = plans.map((plan) => {
       const trainingDays = (plan.weeklySchedule || []).filter(
@@ -173,7 +175,7 @@ router.get("/", async (req, res, next) => {
       const missingSlots = trainingDays
         .filter(
           (day) =>
-            !day.routineId || !existingRoutineIds.has(String(day.routineId)),
+            !day.routineId || !routineNames.has(String(day.routineId)),
         )
         .map((day) => ({
           slotId: day.slotId,
@@ -183,6 +185,10 @@ router.get("/", async (req, res, next) => {
         }));
       return {
         ...plan,
+        weeklySchedule: (plan.weeklySchedule || []).map((day) => ({
+          ...day,
+          routineName: routineNames.get(String(day.routineId)) || undefined,
+        })),
         integrity: {
           valid: missingSlots.length === 0,
           configured: trainingDays.length - missingSlots.length,

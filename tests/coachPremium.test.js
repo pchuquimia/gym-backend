@@ -35,10 +35,19 @@ describe("coachPremium", () => {
     const report = buildWeeklyReport({
       athlete: { _id: "a1", name: "Ana" },
       today: new Date("2026-08-15T12:00:00.000Z"),
-      activePlan: { frequencyTarget: 4, endDate: "2026-09-01" },
+      activePlan: {
+        _id: "plan-1",
+        scheduleMode: "fixed",
+        endDate: "2026-09-01",
+        weeklySchedule: [1, 3, 5, 6].map((dayIndex) => ({
+          dayIndex, type: "training", slotId: `day-${dayIndex}`,
+        })),
+      },
       trainings: [
         {
           date: "2026-08-12",
+          trainingPlanId: "plan-1",
+          trainingPlanSlotId: "day-3",
           totalVolume: 1000,
           durationSeconds: 3600,
           volumeBreakdown: { completedSets: 10, externalKg: 1000 },
@@ -104,16 +113,21 @@ describe("coachPremium", () => {
       athlete: { _id: "a1", name: "Ana" },
       today: new Date("2026-08-15T12:00:00.000Z"),
       activePlan: {
+        _id: "plan-1",
         startDate: "2026-08-13",
         endDate: "2026-09-30",
         scheduleMode: "fixed",
         weeklySchedule: [
           { dayIndex: 1, type: "training" },
           { dayIndex: 3, type: "training" },
-          { dayIndex: 5, type: "training" },
+          { dayIndex: 5, type: "training", slotId: "friday" },
         ],
       },
-      trainings: [{ date: "2026-08-14", volumeBreakdown: { completedSets: 5 } }],
+      trainings: [
+        { date: "2026-08-14", trainingPlanId: "plan-1", trainingPlanSlotId: "friday" },
+        { date: "2026-08-14", trainingPlanId: "plan-1", trainingPlanSlotId: "friday" },
+        { date: "2026-08-15", routineName: "Rutina libre" },
+      ],
     });
 
     expect(report.adherence).toEqual({
@@ -129,10 +143,11 @@ describe("coachPremium", () => {
       athlete: { _id: "a1", name: "Ana" },
       today: new Date("2026-08-13T12:00:00.000Z"),
       activePlan: {
+        _id: "plan-1",
         startDate: "2026-08-13",
         endDate: "2026-09-30",
         scheduleMode: "fixed",
-        weeklySchedule: [{ dayIndex: 5, type: "training" }],
+        weeklySchedule: [{ dayIndex: 5, type: "training", slotId: "friday" }],
       },
       trainings: [{ date: "2026-08-12", volumeBreakdown: { completedSets: 5 } }],
     });
@@ -146,6 +161,42 @@ describe("coachPremium", () => {
     expect(report.alerts.some((alert) => alert.code === "low_adherence")).toBe(
       false,
     );
+  });
+
+  test("excluye sesiones libres y evita porcentajes sin plan o sin una base previa", () => {
+    const input = {
+      today: "2026-12-11",
+      trainings: [{ date: "2026-12-10", volumeBreakdown: { completedSets: 5 } }],
+    };
+    const report = buildWeeklyReport({
+      ...input,
+      activePlan: {
+        _id: "plan-1", scheduleMode: "fixed",
+        weeklySchedule: [{ type: "training", dayIndex: 1, slotId: "monday" }],
+      },
+    });
+    expect(report.adherence).toEqual({ completed: 0, target: 1, percentage: 0, available: true });
+    expect(report.outsidePlan).toBe(1);
+    expect(report.workload.changePercent).toBeNull();
+    expect(buildWeeklyReport(input).adherence.percentage).toBeNull();
+  });
+
+  test("una sesión reprogramada cumple el día original una sola vez", () => {
+    const report = buildWeeklyReport({
+      today: "2026-12-11",
+      activePlan: {
+        _id: "plan-1", scheduleMode: "fixed",
+        weeklySchedule: [{ type: "training", dayIndex: 1, slotId: "monday" }],
+      },
+      trainings: [
+        { date: "2026-12-10", trainingPlanId: "plan-1", trainingPlanSlotId: "monday" },
+        {
+          date: "2026-12-11", trainingPlanId: "plan-1", trainingPlanSlotId: "monday",
+          scheduleOverride: { acknowledged: true, scheduledDate: "2026-12-07" },
+        },
+      ],
+    });
+    expect(report.adherence).toEqual({ completed: 1, target: 1, percentage: 100, available: true });
   });
 
   test("genera un borrador editable usando rutinas existentes", () => {
