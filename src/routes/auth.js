@@ -42,7 +42,6 @@ import { ONBOARDING_ACTIVITY_LEVELS, ONBOARDING_BODY_BUILDS, ONBOARDING_LIFESTYL
 import {
   isValidUsername,
   normalizeUsername,
-  USERNAME_PATTERN,
 } from "../utils/normalizeUsername.js";
 
 const router = Router();
@@ -70,15 +69,6 @@ const emailRule = () =>
     .isEmail()
     .withMessage("Email invalido")
     .customSanitizer(normalizeAuthEmail);
-
-const usernameRule = () =>
-  body("username")
-    .trim()
-    .customSanitizer(normalizeUsername)
-    .matches(USERNAME_PATTERN)
-    .withMessage(
-      "El usuario debe tener entre 3 y 20 caracteres: letras, números o guion bajo",
-    );
 
 const loginIdentifierRule = () =>
   body("identifier")
@@ -126,7 +116,6 @@ router.post(
       .trim()
       .isLength({ min: 2, max: 80 })
       .withMessage("Nombre invalido"),
-    usernameRule(),
     emailRule(),
     body("password")
       .isString()
@@ -353,7 +342,6 @@ router.patch(
       .trim()
       .isLength({ min: 2, max: 80 })
       .withMessage("Nombre invalido"),
-    usernameRule(),
     validate,
   ],
   completeCoachOnboarding,
@@ -366,10 +354,9 @@ router.patch(
       .trim()
       .isLength({ min: 2, max: 80 })
       .withMessage("Nombre invalido"),
-    usernameRule(),
     body("sex").optional().isString().bail().isIn(["female", "male"]).withMessage("Sexo inválido"),
     body("preferredSessionMinutes").optional()
-      .custom((value) => [15, 30, 45, 60, 90].includes(value))
+      .custom((value) => [15, 30, 45, 60, 75, 90].includes(value))
       .withMessage("Duración por sesión inválida"),
     body("bodyBuild").optional().isString().bail().isIn(ONBOARDING_BODY_BUILDS).withMessage("Complexión inválida"),
     body("dailyLifestyle").optional().isString().bail().isIn(ONBOARDING_LIFESTYLES).withMessage("Estilo de vida inválido"),
@@ -423,6 +410,12 @@ router.patch(
       .optional()
       .isString()
       .isLength({ min: 1, max: 50 }),
+    body("intakeAnswers.*.detail")
+      .optional()
+      .isString()
+      .bail()
+      .trim()
+      .isLength({ max: 1000 }),
     body("intakeSettingsVersion")
       .optional()
       .isString()

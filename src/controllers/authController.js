@@ -31,7 +31,9 @@ import { resolveProfileAvatarId } from "../constants/profileAvatars.js";
 import { bumpCacheVersion } from "../services/cacheService.js";
 import { ensureCoachCode } from "../utils/coachCode.js";
 import {
+  DEFAULT_INTAKE_VERSION,
   defaultCoachWorkflow,
+  intakeFrequencyValue,
   normalizeIntakeQuestions,
 } from "../utils/coachWorkflow.js";
 import { deleteAccountData } from "../services/accountDeletionService.js";
@@ -362,28 +364,15 @@ const resetPassword = asyncHandler(async (req, res) => {
 
 const register = asyncHandler(async (req, res) => {
   const { name, email, password } = req.body;
-  const username = normalizeUsername(req.body.username);
   const accountName = String(name || "Atleta").trim() || "Atleta";
   const emailMarketingConsent = req.body.emailMarketingConsent === true;
 
-  const existing = await User.findOne({
-    $or: [{ email }, { username }],
-  })
-    .select("email username")
-    .lean();
-  if (existing?.email === email) {
+  if (await User.exists({ email })) {
     const err = new Error("El email ya está registrado");
     err.statusCode = 409;
     err.code = "EMAIL_TAKEN";
     throw err;
   }
-  if (existing?.username === username) {
-    const err = new Error("El nombre de usuario ya está en uso");
-    err.statusCode = 409;
-    err.code = "USERNAME_TAKEN";
-    throw err;
-  }
-
   const verificationRequired =
     isEmailConfigured() &&
     String(process.env.EMAIL_VERIFICATION_REQUIRED || "true").toLowerCase() !==
@@ -399,7 +388,6 @@ const register = asyncHandler(async (req, res) => {
   const user = await User.create({
     name: accountName,
     email,
-    username,
     password,
     role: "Cliente",
     trainingMode: "independent",
@@ -1262,20 +1250,11 @@ const updateProfile = asyncHandler(async (req, res) => {
 });
 
 const completeOnboarding = asyncHandler(async (req, res) => {
-  const username = normalizeUsername(req.body.username);
-  const usernameTaken = await User.exists({
-    _id: { $ne: req.user.id },
-    username,
-  });
-  if (usernameTaken) {
-    const err = new Error("El nombre de usuario ya está en uso");
-    err.statusCode = 409;
-    err.code = "USERNAME_TAKEN";
-    throw err;
-  }
   const completedAt = new Date();
   let intakeAnswers = [];
   let intakeSettingsVersion = null;
+  let weeklyFrequency = req.body.weeklyFrequency;
+  let preferredSessionMinutes = req.body.preferredSessionMinutes;
   if (req.user.assignedTrainerId) {
     const settings = await CoachWorkflowSettings.findOne({
       coachId: String(req.user.assignedTrainerId),
@@ -1284,7 +1263,7 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       settings?.intakeQuestions || defaultCoachWorkflow().intakeQuestions,
     ).filter((question) => question.enabled);
     const currentSettingsVersion =
-      settings?.updatedAt?.toISOString?.() || "default-v2";
+      settings?.updatedAt?.toISOString?.() || DEFAULT_INTAKE_VERSION;
     const submittedSettingsVersion = String(
       req.body.intakeSettingsVersion || "",
     ).trim();
@@ -1301,15 +1280,14 @@ const completeOnboarding = asyncHandler(async (req, res) => {
     }
     const submittedAnswers = new Map(
       (Array.isArray(req.body.intakeAnswers) ? req.body.intakeAnswers : []).map(
-        (answer) => [String(answer?.key || ""), answer?.value],
+        (answer) => [String(answer?.key || ""), answer],
       ),
     );
-    const visibleQuestions = questions.filter(({ visibleWhen }) =>
-      !visibleWhen || submittedAnswers.get(visibleWhen.key) === visibleWhen.value,
-    );
+    const visibleQuestions = questions.filter(({ visibleWhen }) => !visibleWhen ||
+      (visibleWhen.anyOf || [visibleWhen.value]).includes(submittedAnswers.get(visibleWhen.key)?.value));
     const missingQuestion = visibleQuestions.find((question) => {
       if (!question.required) return false;
-      const value = submittedAnswers.get(question.key);
+      const value = submittedAnswers.get(question.key)?.value;
       return Array.isArray(value)
         ? value.length === 0
         : String(value ?? "").trim() === "";
@@ -1320,9 +1298,24 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       error.code = "INTAKE_REQUIRED_ANSWER";
       throw error;
     }
+    const invalidChoice = visibleQuestions.find((question) => {
+      const value = submittedAnswers.get(question.key)?.value;
+      if (value === undefined || value === "") return false;
+      if (question.type === "single_choice") return !question.options.includes(value);
+      return question.type === "multiple_choice" && (
+        !Array.isArray(value) || value.some((option) => !question.options.includes(option)) ||
+        (value.length > 1 && value.some((option) => question.exclusiveOptions.includes(option)))
+      );
+    });
+    if (invalidChoice) {
+      const error = new Error(`Elige una opción válida: ${invalidChoice.label}`);
+      error.statusCode = 400;
+      error.code = "INTAKE_INVALID_CHOICE";
+      throw error;
+    }
     const missingDetail = visibleQuestions.find((question) => {
       if (question.type !== "yes_no" || !question.detailRequired) return false;
-      const value = String(submittedAnswers.get(question.key) ?? "").trim();
+      const value = String(submittedAnswers.get(question.key)?.value ?? "").trim();
       return /^sí\s*:?$/i.test(value);
     });
     if (missingDetail) {
@@ -1334,7 +1327,8 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       throw error;
     }
     intakeAnswers = visibleQuestions.map((question) => {
-      const raw = submittedAnswers.get(question.key);
+      const answer = submittedAnswers.get(question.key);
+      const raw = answer?.value;
       const value = Array.isArray(raw)
         ? raw
             .map((item) => String(item).trim())
@@ -1343,21 +1337,29 @@ const completeOnboarding = asyncHandler(async (req, res) => {
         : String(raw ?? "")
             .trim()
             .slice(0, 1000);
-      return { key: question.key, label: question.label, value };
+      if (question.key === "weekly_availability" && question.type === "single_choice" && question.options.includes(value)) {
+        weeklyFrequency = intakeFrequencyValue(value) ?? weeklyFrequency;
+      }
+      if (question.key === "session_duration" && question.type === "single_choice" && question.options.includes(value)) {
+        const duration = /^(15|30|45|60|75|90) minutos(?: o más)?$/.exec(value);
+        if (duration) preferredSessionMinutes = Number(duration[1]);
+      }
+      const detail = question.detailPrompt && ["single_choice", "multiple_choice"].includes(question.type)
+        ? answer?.detail?.trim()
+        : "";
+      return { key: question.key, label: question.label, value, ...(detail ? { detail } : {}) };
     });
     intakeSettingsVersion = currentSettingsVersion;
   }
   const completedFields = {
     name: req.body.name,
-    username,
     "profile.goal": req.body.goal,
     "profile.experienceLevel": req.body.experienceLevel,
-    "profile.weeklyFrequency": req.body.weeklyFrequency,
-    ...(!req.user.assignedTrainerId && req.body.sex ? { onboardingSex: req.body.sex } : {}),
-    ...(!req.user.assignedTrainerId && req.body.preferredSessionMinutes
-      ? { "profile.preferredSessionMinutes": req.body.preferredSessionMinutes } : {}),
-    ...(!req.user.assignedTrainerId && req.body.bodyBuild ? { "profile.bodyBuild": req.body.bodyBuild } : {}),
-    ...(!req.user.assignedTrainerId && req.body.musclePriorities?.length
+    "profile.weeklyFrequency": weeklyFrequency,
+    ...(req.body.sex ? { onboardingSex: req.body.sex } : {}),
+    ...(preferredSessionMinutes ? { "profile.preferredSessionMinutes": preferredSessionMinutes } : {}),
+    ...(req.body.bodyBuild ? { "profile.bodyBuild": req.body.bodyBuild } : {}),
+    ...(req.body.musclePriorities?.length
       ? { "profile.musclePriorities": req.body.musclePriorities } : {}),
     ...(req.body.weight === undefined
       ? {}
@@ -1365,13 +1367,13 @@ const completeOnboarding = asyncHandler(async (req, res) => {
     ...(req.body.height === undefined
       ? {}
       : { "profile.height": req.body.height }),
-    ...(!req.user.assignedTrainerId && req.body.targetWeight !== undefined
+    ...(req.body.targetWeight !== undefined
       ? { "profile.targetWeight": req.body.targetWeight } : {}),
-    ...(!req.user.assignedTrainerId && req.body.birthDate
+    ...(req.body.birthDate
       ? { "profile.birthDate": req.body.birthDate } : {}),
-    ...(!req.user.assignedTrainerId && req.body.dailyLifestyle
+    ...(req.body.dailyLifestyle
       ? { "profile.dailyLifestyle": req.body.dailyLifestyle } : {}),
-    ...(!req.user.assignedTrainerId && req.body.activityLevel
+    ...(req.body.activityLevel
       ? { "profile.activityLevel": req.body.activityLevel } : {}),
     "profile.healthNotes": String(req.body.healthNotes || "").trim(),
     "onboarding.accountType": "athlete",
@@ -1384,6 +1386,15 @@ const completeOnboarding = asyncHandler(async (req, res) => {
       "coachIntake.settingsVersion": intakeSettingsVersion,
       "coachIntake.status": "submitted",
       "coachIntake.submittedAt": completedAt,
+      "coachIntake.summary": {
+        sex: req.body.sex,
+        bodyBuild: req.body.bodyBuild,
+        birthDate: req.body.birthDate,
+        height: req.body.height,
+        weight: req.body.weight,
+        dailyLifestyle: req.body.dailyLifestyle,
+        activityLevel: req.body.activityLevel,
+      },
       "coachIntake.answers": intakeAnswers,
     });
   }
@@ -1451,18 +1462,6 @@ const selectOnboardingAccountType = asyncHandler(async (req, res) => {
 });
 
 const completeCoachOnboarding = asyncHandler(async (req, res) => {
-  const username = normalizeUsername(req.body.username);
-  const usernameTaken = await User.exists({
-    _id: { $ne: req.user.id },
-    username,
-  });
-  if (usernameTaken) {
-    const err = new Error("El nombre de usuario ya esta en uso");
-    err.statusCode = 409;
-    err.code = "USERNAME_TAKEN";
-    throw err;
-  }
-
   const user = await User.findOne({
     _id: req.user.id,
     role: "Entrenador",
@@ -1479,7 +1478,6 @@ const completeCoachOnboarding = asyncHandler(async (req, res) => {
   }
 
   user.name = req.body.name.trim();
-  user.username = username;
   user.coachCode = await ensureCoachCode(user._id);
   user.onboarding.status = "complete";
   user.onboarding.completedAt = new Date();

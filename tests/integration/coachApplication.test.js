@@ -152,6 +152,88 @@ test("approval grants coach tools on the same account and cannot be applied twic
   await review(admin, user, "rejected", "Fuera de plazo").expect(409);
 });
 
+test("las cuentas nuevas ingresan con correo y los usuarios anteriores conservan su acceso", async () => {
+  const password = "Rirfit-1234!";
+  const email = "atleta@example.invalid";
+  const verification = process.env.EMAIL_VERIFICATION_REQUIRED;
+  process.env.EMAIL_VERIFICATION_REQUIRED = "false";
+  try {
+    const registration = await request(app).post("/api/auth/register")
+      .send({ email, password, confirmPassword: password }).expect(201);
+    expect(registration.body.user.username).toBeNull();
+    const login = await request(app).post("/api/auth/login").send({ identifier: email, password }).expect(200);
+    expect(login.body.user.id).toBe(registration.body.user.id);
+
+    const existing = await account({ username: "atleta_anterior", password });
+    await request(app).patch("/api/auth/onboarding").set("Authorization", token(existing)).send({
+      name: "Bruno Andrés", username: "alias_intentado", goal: "mantenimiento",
+      experienceLevel: "beginner", weeklyFrequency: 3,
+    }).expect(200);
+    const legacyLogin = await request(app).post("/api/auth/login")
+      .send({ identifier: "atleta_anterior", password }).expect(200);
+    expect(legacyLogin.body.user).toMatchObject({ id: existing.id, username: "atleta_anterior", name: "Bruno Andrés" });
+  } finally {
+    if (verification === undefined) delete process.env.EMAIL_VERIFICATION_REQUIRED;
+    else process.env.EMAIL_VERIFICATION_REQUIRED = verification;
+  }
+});
+
+test("una invitación vincula al atleta y una evaluación completa su perfil y guarda los detalles", async () => {
+  const coach = await account({ role: "Entrenador" });
+  const athlete = await account({ onboarding: { accountType: "athlete", status: "pending" } });
+  await request(app).put("/api/coach/workflow-settings").set("Authorization", token(coach)).send({
+    intakeQuestions: [
+      { key: "weekly_availability", label: "¿Cuántos días?", type: "single_choice", options: ["2 días", "4 días"] },
+      { key: "session_duration", label: "¿Cuánto dura tu sesión?", type: "single_choice", options: ["45 minutos", "75 minutos"] },
+      { key: "custom_goal", label: "¿Qué buscas?", type: "multiple_choice", options: ["Fuerza", "Resistencia", "Aún no lo sé"], detailPrompt: "Añade una meta" },
+    ],
+  }).expect(200);
+  const invitation = await request(app).post("/api/coach/invitations").set("Authorization", token(coach)).expect(201);
+  const inviteToken = new URL(invitation.body.invitationUrl).pathname.split("/").pop();
+  await request(app).post(`/api/coach/invitations/${inviteToken}/accept`).set("Authorization", token(athlete)).send({}).expect(200);
+  const form = await request(app).get("/api/coach/intake-form").set("Authorization", token(athlete)).expect(200);
+  const profile = {
+    name: "Atleta Invitado", username: "atleta_inv", goal: "mantenimiento", experienceLevel: "beginner",
+    weeklyFrequency: 3, weight: 68.5, height: 170, intakeSettingsVersion: form.body.version,
+    sex: "female", bodyBuild: "medium", targetWeight: 66, birthDate: "2000-02-29",
+    dailyLifestyle: "non_sedentary", activityLevel: "1-2", musclePriorities: ["legs"],
+  };
+  const availability = { key: "weekly_availability", value: "4 días" };
+  const duration = { key: "session_duration", value: "75 minutos" };
+  const send = (intakeAnswers) => request(app).patch("/api/auth/onboarding")
+    .set("Authorization", token(athlete)).send({ ...profile, intakeAnswers });
+  const incomplete = await send([availability, duration]).expect(400);
+  expect(incomplete.body.code).toBe("INTAKE_REQUIRED_ANSWER");
+  const contradictory = await send([availability, duration, { key: "custom_goal", value: ["Fuerza", "Aún no lo sé"] }]).expect(400);
+  expect(contradictory.body.code).toBe("INTAKE_INVALID_CHOICE");
+  const complete = await send([
+    availability,
+    duration,
+    { key: "custom_goal", value: ["Fuerza", "Resistencia"], detail: "Completar mi primera carrera de 5 km" },
+  ]).expect(200);
+  expect(complete.body.user).toMatchObject({
+    onboarding: { status: "complete" },
+    profile: { weeklyFrequency: 4, preferredSessionMinutes: 75, bodyBuild: "medium",
+      dailyLifestyle: "non_sedentary", activityLevel: "1-2", birthDate: "2000-02-29" },
+    coachIntake: { status: "submitted", answers: [
+      expect.objectContaining(availability),
+      expect.objectContaining(duration),
+      expect.objectContaining({ key: "custom_goal", value: ["Fuerza", "Resistencia"], detail: "Completar mi primera carrera de 5 km" }),
+    ] },
+  });
+  const updatedForm = await request(app).get("/api/coach/intake-form").set("Authorization", token(athlete)).expect(200);
+  expect(updatedForm.body.profileSex).toBe("female");
+  await User.findByIdAndUpdate(athlete.id, { $set: { "profile.weight": 70 } });
+  const overviewPath = `/api/coach/athletes/${athlete.id}/overview`;
+  const overview = await request(app).get(overviewPath).set("Authorization", token(coach)).expect(200);
+  expect(overview.body.athlete.intakeSummary).toMatchObject({ sex: "female", bodyBuild: "medium",
+    height: 170, weight: 68.5, birthDate: "2000-02-29", dailyLifestyle: "non_sedentary", activityLevel: "1-2" });
+  expect(overview.body.athlete.profile.weight).toBe(70);
+  expect(overview.body.athlete).not.toHaveProperty("onboardingSex");
+  const otherCoach = await account({ role: "Entrenador" });
+  await request(app).get(overviewPath).set("Authorization", token(otherCoach)).expect(404);
+});
+
 test("rejection requires a reason, preserves the account and allows resubmission", async () => {
   const user = await account();
   const admin = await account({ role: "Admin" });

@@ -46,6 +46,7 @@ import {
   ensureCoachCode,
 } from "../utils/coachCode.js";
 import {
+  DEFAULT_INTAKE_VERSION,
   defaultCoachWorkflow,
   getCoachCheckInStatus,
   getPlanReview,
@@ -212,14 +213,16 @@ router.get(
       if (!req.user.assignedTrainerId) {
         return res.status(409).json({ error: "No tienes un coach asignado" });
       }
-      const settings = await CoachWorkflowSettings.findOne({
-        coachId: String(req.user.assignedTrainerId),
-      }).lean();
+      const [settings, athlete] = await Promise.all([
+        CoachWorkflowSettings.findOne({ coachId: String(req.user.assignedTrainerId) }).lean(),
+        User.findById(req.user.id).select("profile.gender +onboardingSex").lean(),
+      ]);
       const workflow = settings || defaultCoachWorkflow();
       res.set("Cache-Control", "private, no-store");
       return res.json({
         coachId: String(req.user.assignedTrainerId),
-        version: settings?.updatedAt?.toISOString?.() || "default-v2",
+        profileSex: athlete?.profile?.gender || athlete?.onboardingSex || "",
+        version: settings?.updatedAt?.toISOString?.() || DEFAULT_INTAKE_VERSION,
         questions: normalizeIntakeQuestions(workflow.intakeQuestions).filter(
           (question) => question.enabled,
         ),
@@ -640,7 +643,7 @@ const athleteFilter = (coachId, athleteId) => ({
   isActive: true,
 });
 
-const getAthlete = async (coachId, athleteId) =>
+const getAthlete = (coachId, athleteId) =>
   User.findOne(
     athleteFilter(coachId, athleteId),
     "name email role onboarding coachIntake profile.goal profile.experienceLevel profile.weeklyFrequency profile.weight profile.height profile.healthNotes profile.avatarPhotoId profile.avatarId profile.gender",
@@ -1503,12 +1506,23 @@ router.post("/athletes/:athleteId/plans/:planId/review", async (req, res, next) 
 router.get("/athletes/:athleteId/overview", async (req, res, next) => {
   try {
     const athlete = await measureDatabase(res, () =>
-      getAthlete(req.user.id, req.params.athleteId),
+      getAthlete(req.user.id, req.params.athleteId)
+        .select("+onboardingSex profile.bodyBuild profile.birthDate profile.dailyLifestyle profile.activityLevel"),
     );
     if (!athlete) {
       return res.status(404).json({ error: "Atleta no encontrado" });
     }
     const ownerId = athlete._id.toString();
+    const { onboardingSex, ...visibleAthlete } = athlete;
+    const {
+      gender, bodyBuild, birthDate, height, weight, dailyLifestyle, activityLevel,
+    } = athlete.profile || {};
+    const intakeSummary = athlete.coachIntake?.status === "submitted"
+      ? {
+        sex: gender || onboardingSex, bodyBuild, birthDate, height, weight, dailyLifestyle, activityLevel,
+        ...athlete.coachIntake.summary,
+      }
+      : null;
     await measureDatabase(res, () => syncTrainingPlanLifecycle(ownerId));
     const [plans, coachWorkflow] = await measureDatabase(
       res,
@@ -1613,7 +1627,7 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
     );
     res.set("Cache-Control", "private, no-store");
     res.json({
-      athlete: { ...athlete, id: ownerId },
+      athlete: { ...visibleAthlete, id: ownerId, intakeSummary },
       routines,
       recentTrainings,
       weeklyActivity: {

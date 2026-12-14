@@ -150,12 +150,22 @@ const UserSchema = new mongoose.Schema(
       },
       requestedAt: { type: Date, default: null },
       submittedAt: { type: Date, default: null },
+      summary: {
+        sex: { type: String, enum: ["female", "male"] },
+        bodyBuild: { type: String, enum: ONBOARDING_BODY_BUILDS },
+        birthDate: String,
+        height: Number,
+        weight: Number,
+        dailyLifestyle: { type: String, enum: ONBOARDING_LIFESTYLES },
+        activityLevel: { type: String, enum: ONBOARDING_ACTIVITY_LEVELS },
+      },
       answers: {
         type: [
           {
             key: { type: String, required: true, maxlength: 50 },
             label: { type: String, required: true, maxlength: 180 },
             value: { type: mongoose.Schema.Types.Mixed, default: "" },
+            detail: { type: String, trim: true, maxlength: 1000 },
           },
         ],
         default: [],
@@ -208,7 +218,7 @@ const UserSchema = new mongoose.Schema(
         default: "beginner",
       },
       weeklyFrequency: { type: Number, min: 1, max: 7, default: 3 },
-      preferredSessionMinutes: { type: Number, enum: [15, 30, 45, 60, 90] },
+      preferredSessionMinutes: { type: Number, enum: [15, 30, 45, 60, 75, 90] },
       bodyBuild: { type: String, enum: ONBOARDING_BODY_BUILDS },
       dailyLifestyle: { type: String, enum: ONBOARDING_LIFESTYLES },
       activityLevel: { type: String, enum: ONBOARDING_ACTIVITY_LEVELS },

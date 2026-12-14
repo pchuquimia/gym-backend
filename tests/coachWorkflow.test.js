@@ -47,8 +47,9 @@ describe("coach workflow", () => {
     expect(questions).toHaveLength(13);
     expect(recentTraining).toEqual(
       expect.objectContaining({
-        type: "yes_no",
-        detailRequired: true,
+        type: "multiple_choice",
+        options: expect.arrayContaining(["Cardio", "No he entrenado con regularidad"]),
+        detailPrompt: expect.any(String),
       }),
     );
     expect(injuries).toEqual(
@@ -117,10 +118,10 @@ describe("coach workflow", () => {
         label: "¿Dónde tienes pensado entrenar?",
         type: "single_choice",
         options: expect.arrayContaining(["En un gimnasio", "Aún no lo sé"]),
-        required: false,
+        required: true,
         enabled: false,
       }),
-      expect.objectContaining({ key: "home_equipment", visibleWhen: { key: "equipment", value: "En casa" } }),
+      expect.objectContaining({ key: "home_equipment", visibleWhen: { key: "equipment", value: "En casa", anyOf: ["En casa", "En varios lugares"] } }),
     ]);
     expect(normalizeIntakeQuestions([{ ...oldQuestion, label: "¿En qué gimnasio entrenas?" }]))
       .toEqual([expect.objectContaining({ label: "¿En qué gimnasio entrenas?", type: "long_text" })]);

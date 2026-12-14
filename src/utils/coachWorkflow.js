@@ -7,25 +7,26 @@ export const QUESTION_TYPES = [
   "yes_no",
 ];
 
+export const DEFAULT_INTAKE_VERSION = "default-v4";
+
 export const DEFAULT_INTAKE_QUESTIONS = [
   {
     key: "specific_goal",
-    label: "¿Qué resultado concreto te gustaría conseguir y en cuánto tiempo?",
-    type: "long_text",
+    label: "¿Qué resultados concretos quieres conseguir?",
+    type: "multiple_choice",
     required: true,
     enabled: true,
-    options: [],
+    options: ["Ganar fuerza", "Ganar masa muscular", "Reducir grasa corporal", "Mejorar resistencia", "Moverme con más facilidad", "Crear el hábito de entrenar", "Otro objetivo"],
+    detailPrompt: "Añade una meta concreta o el plazo que tienes en mente",
   },
   {
     key: "recent_training",
-    label: "¿Has entrenado de manera constante durante los últimos tres meses?",
-    type: "yes_no",
+    label: "¿Qué tipo de entrenamiento has hecho en los últimos tres meses?",
+    type: "multiple_choice",
     required: true,
     enabled: true,
-    options: [],
-    detailPrompt:
-      "Describe qué entrenamiento realizabas, cuántos días y con qué nivel de esfuerzo.",
-    detailRequired: true,
+    options: ["Fuerza con pesas", "Ejercicios con mi peso corporal", "Cardio", "Deportes", "Movilidad o clases dirigidas", "Otra actividad", "No he entrenado con regularidad"],
+    detailPrompt: "Cuéntanos cuántos días entrenabas o cómo eran tus sesiones",
   },
   {
     key: "weekly_availability",
@@ -61,7 +62,7 @@ export const DEFAULT_INTAKE_QUESTIONS = [
     key: "home_equipment",
     label: "¿Con qué puedes entrenar en casa?",
     type: "multiple_choice",
-    required: false,
+    required: true,
     enabled: true,
     options: ["Con mi peso corporal", "Mancuernas", "Bandas elásticas", "Otro equipo", "Aún no lo sé"],
   },
@@ -99,11 +100,12 @@ export const DEFAULT_INTAKE_QUESTIONS = [
   },
   {
     key: "preferences",
-    label: "¿Qué ejercicios disfrutas o prefieres evitar?",
-    type: "long_text",
-    required: false,
+    label: "¿Qué tipos de ejercicio disfrutas?",
+    type: "multiple_choice",
+    required: true,
     enabled: true,
-    options: [],
+    options: ["Pesas libres", "Máquinas", "Ejercicios con mi peso corporal", "Cardio", "Deportes", "Movilidad", "Otros ejercicios", "Sin preferencias"],
+    detailPrompt: "Añade ejercicios que te gusten o que prefieras evitar",
   },
   {
     key: "recovery_quality",
@@ -251,7 +253,19 @@ const defaultWeeklyAvailability = DEFAULT_INTAKE_QUESTIONS.find(
 const homeEquipmentQuestion = DEFAULT_INTAKE_QUESTIONS.find(
   (question) => question.key === "home_equipment",
 );
-const homeEquipmentCondition = { key: "equipment", value: "En casa" };
+const homeEquipmentCondition = { key: "equipment", value: "En casa", anyOf: ["En casa", "En varios lugares"] };
+const exclusiveIntakeOptions = ["No he entrenado con regularidad", "Sin preferencias", "Aún no lo sé"];
+const previousOpenQuestions = {
+  specific_goal: ["long_text", "¿Qué resultado concreto te gustaría conseguir y en cuánto tiempo?"],
+  recent_training: ["yes_no", "¿Has entrenado de manera constante durante los últimos tres meses?"],
+  preferences: ["long_text", "¿Qué ejercicios disfrutas o prefieres evitar?"],
+};
+
+export const intakeFrequencyValue = (value) => {
+  if (value === "Todos los días") return 7;
+  const count = /^([1-7]) días?(?: o más)?$/i.exec(String(value || ""));
+  return count ? Number(count[1]) : undefined;
+};
 
 export const normalizeIntakeQuestions = (value) => {
   const source = isLegacyDefaultIntake(value)
@@ -293,6 +307,18 @@ export const normalizeIntakeQuestions = (value) => {
           options: defaultWeeklyAvailability.options,
         };
       }
+      const previous = previousOpenQuestions[question?.key];
+      if (previous && question.type === previous[0] && question.label === previous[1]) {
+        const replacement = DEFAULT_INTAKE_QUESTIONS.find(({ key }) => key === question.key);
+        question = {
+          ...question,
+          label: replacement.label,
+          type: replacement.type,
+          options: replacement.options,
+          detailPrompt: replacement.detailPrompt,
+          detailRequired: false,
+        };
+      }
       const type = QUESTION_TYPES.includes(question?.type)
         ? question.type
         : "long_text";
@@ -310,12 +336,15 @@ export const normalizeIntakeQuestions = (value) => {
           .trim()
           .slice(0, 180),
         type,
-        required: bool(question?.required, false),
+        required: true,
         enabled: bool(question?.enabled, true),
         options,
+        ...(type === "multiple_choice" && {
+          exclusiveOptions: options.filter((option) => exclusiveIntakeOptions.includes(option)),
+        }),
         ...(question?.key === "home_equipment" && { visibleWhen: homeEquipmentCondition }),
         detailPrompt:
-          type === "yes_no"
+          ["yes_no", "single_choice", "multiple_choice"].includes(type)
             ? String(question?.detailPrompt || "")
                 .trim()
                 .slice(0, 180)
