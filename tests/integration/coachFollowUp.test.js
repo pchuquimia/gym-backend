@@ -200,6 +200,59 @@ test("el dashboard respeta las tareas del coach y actualiza la respuesta en cach
   ).toMatchObject({ completed: true, subtitle: "Registradas hoy" });
 });
 
+test("una foto privada del entrenamiento completa el registro del atleta sin compartirla", async () => {
+  await saveWorkflow(
+    policy({
+      photos: {
+        enabled: true,
+        frequencyUnit: "day",
+        frequencyInterval: 1,
+        views: ["front", "side", "back"],
+        required: true,
+      },
+    }),
+  ).expect(200);
+  const training = await Training.create({ ownerId: athlete.id, date: today });
+  const privatePhoto = { ownerId: athlete.id, date: today, type: "gym", view: "front", visibility: "private" };
+  await Photo.insertMany([
+    privatePhoto,
+    { ...privatePhoto, date: "2026-10-28", sessionId: training.id },
+    { ...privatePhoto, type: "profile", sessionId: training.id },
+  ]);
+  expect((await dashboard().expect(200)).body.followUp.missions[0]).toMatchObject({
+    type: "photos", completed: false, subtitle: "3 vistas pendientes",
+  });
+
+  const image = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW9sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const uploaded = await request(app)
+    .post("/api/photos/upload")
+    .set("Authorization", token(athlete))
+    .field("date", today)
+    .field("type", "gym")
+    .field("view", "front")
+    .field("visibility", "private")
+    .field("sessionId", training.id)
+    .attach("file", image, { filename: "workout.png", contentType: "image/png" })
+    .expect(201);
+
+  expect(uploaded.body).toMatchObject({ visibility: "private", sessionId: training.id });
+  expect((await dashboard().expect(200)).body.followUp.missions[0]).toMatchObject({
+    type: "photos", completed: true, subtitle: "Registro completado",
+  });
+  await request(app)
+    .get(uploaded.body.contentUrl)
+    .set("Authorization", token(coach))
+    .expect(403);
+  await request(app)
+    .delete(`/api/photos/${uploaded.body._id}`)
+    .set("Authorization", token(athlete))
+    .expect(200);
+  expect((await dashboard().expect(200)).body.followUp.missions[0]).toMatchObject({ completed: false });
+});
+
 test("mantiene visibles los registros asignados entre fechas y oculta los desactivados", async () => {
   await saveWorkflow(
     policy({

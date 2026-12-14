@@ -612,6 +612,7 @@ router.put("/:id", async (req, res, next) => {
       new: true,
       runValidators: true,
     });
+    await bumpCacheVersion(`dashboard:${current.ownerId}`);
     res.json(serializePhoto(photo));
   } catch (error) {
     next(error);
@@ -621,6 +622,7 @@ router.put("/:id", async (req, res, next) => {
 router.delete("/:id", async (req, res, next) => {
   let dbSession;
   let cleanupJobs = [];
+  const ownerId = String(req.user.id);
   try {
     dbSession = await Photo.startSession();
     await dbSession.withTransaction(async () => {
@@ -632,7 +634,7 @@ router.delete("/:id", async (req, res, next) => {
         error.statusCode = 404;
         throw error;
       }
-      if (String(current.ownerId) !== String(req.user.id)) {
+      if (String(current.ownerId) !== ownerId) {
         const error = new Error("No autorizado");
         error.statusCode = 403;
         throw error;
@@ -647,6 +649,7 @@ router.delete("/:id", async (req, res, next) => {
         { session: dbSession },
       );
     });
+    await bumpCacheVersion(`dashboard:${ownerId}`);
     const cleanup = await processPhotoAssetCleanupJobs({
       ids: cleanupJobs.map((job) => job._id),
     });

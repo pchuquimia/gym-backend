@@ -610,19 +610,23 @@ export const buildTrackingMissions = ({
     });
   }
   if (followUp.photos.enabled && (includeScheduled || frequencyDue(today, start, followUp.photos))) {
+    const hasWorkoutPhoto = todayPhotos.some(
+      (photo) => photo.type === "gym" && photo.sessionId,
+    );
     const capturedViews = new Set(todayPhotos.map((photo) => photo.view));
     const pendingViews = followUp.photos.views.filter(
       (view) => !capturedViews.has(view),
     );
+    const completed = hasWorkoutPhoto || pendingViews.length === 0;
     missions.push({
       id: "photos",
       type: "photos",
       title: "Fotos de progreso",
-      subtitle: pendingViews.length
-        ? `${pendingViews.length} vista${pendingViews.length === 1 ? "" : "s"} pendiente${pendingViews.length === 1 ? "" : "s"}`
-        : "Registro completado",
+      subtitle: completed
+        ? "Registro completado"
+        : `${pendingViews.length} vista${pendingViews.length === 1 ? "" : "s"} pendiente${pendingViews.length === 1 ? "" : "s"}`,
       required: followUp.photos.required,
-      completed: pendingViews.length === 0,
+      completed,
       views: followUp.photos.views,
       ...scheduleFor(followUp.photos),
     });

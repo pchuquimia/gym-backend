@@ -116,8 +116,17 @@ const loadDashboardCore = async ({ req, res, ownerId, today }) => {
         personalTracking
           ? Photo.find({ ownerId, date: { $lte: today }, type: { $ne: "profile" } })
               .sort({ date: -1 }).limit(1).select("date").lean()
-          : Photo.find({ ownerId, date: today, type: { $ne: "profile" }, visibility: "coach" })
-              .select("view date").lean(),
+          : Photo.find({
+              ownerId,
+              date: today,
+              type: { $ne: "profile" },
+              $or: [
+                { visibility: "coach" },
+                ...(ownerId === String(req.user.id)
+                  ? [{ type: "gym", sessionId: { $gt: "" } }]
+                  : []),
+              ],
+            }).select("view type sessionId").lean(),
         personalTracking
           ? AthleteMeasurement.findOne({ athleteId: ownerId, dateKey: { $lte: today } })
               .sort({ dateKey: -1 }).select("dateKey").lean()
