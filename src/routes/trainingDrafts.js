@@ -34,6 +34,32 @@ const addExpectedVersion = (filter, value) => {
   filter.updatedAt = version;
 };
 
+// Conflict resolution may rotate the idempotency key on one device.
+// A deliberate replacement can reuse the original timeline, so match it by receipt only.
+const wasSaved = (ownerId, actor, snapshot) => {
+  const id = snapshot?.trainingRequestId;
+  if (typeof id !== "string" || !id) return false;
+  const actorFilter = ownerId === actor ? { $in: [actor, null] } : actor;
+  const alternatives = [
+    { _id: id, startedBy: actorFilter },
+    { "replacementReceipt.requestId": id, "replacementReceipt.startedById": actor },
+  ];
+  const start = Array.isArray(snapshot.timeEvents)
+    ? snapshot.timeEvents.find(event => event?.type === "session_start")?.at
+    : snapshot.startedAt;
+  if (!snapshot.replacementTraining && typeof start === "string" &&
+      Number.isFinite(Date.parse(start)) && typeof snapshot.selectedRoutineId === "string" &&
+      typeof snapshot.sessionDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(snapshot.sessionDate)) {
+    alternatives.push({
+      startedBy: actorFilter,
+      date: snapshot.sessionDate,
+      routineId: snapshot.selectedRoutineId,
+      timeEvents: { $elemMatch: { type: "session_start", at: start } },
+    });
+  }
+  return Training.exists({ ownerId, $or: alternatives });
+};
+
 router.get("/active", async (req, res, next) => {
   try {
     const ownerId = await resolveOwnerId(req, req.query.ownerId);
@@ -46,26 +72,27 @@ router.get("/active", async (req, res, next) => {
       )
       .lean();
     res.set("Cache-Control", "private, no-store");
-    if (
-      draft &&
-      (await Training.exists({
-        ownerId,
-        $or: [
-          { _id: draft.trainingRequestId, startedBy: req.user.id },
-          {
-            "replacementReceipt.requestId": draft.trainingRequestId,
-            "replacementReceipt.startedById": req.user.id,
-          },
-        ],
-      }))
-    ) {
+    const local = req.query.localRequestId;
+    const [remoteSaved, localSaved] = await Promise.all([
+      wasSaved(ownerId, req.user.id, draft?.snapshot),
+      wasSaved(ownerId, req.user.id, {
+        trainingRequestId: local,
+        selectedRoutineId: req.query.routineId,
+        sessionDate: req.query.sessionDate,
+        startedAt: req.query.startedAt,
+      }),
+    ]);
+    if (remoteSaved) {
       await TrainingDraft.deleteOne({
         _id: draft._id,
         trainingRequestId: draft.trainingRequestId,
+        updatedAt: draft.updatedAt,
       });
-      return res.json({ draft: null });
     }
-    res.json({ draft: draft || null });
+    res.json({
+      draft: remoteSaved ? null : draft || null,
+      ...(localSaved ? { completedRequestId: local } : {}),
+    });
   } catch (error) {
     next(error);
   }

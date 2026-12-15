@@ -420,3 +420,30 @@ test("confirma el guardado aunque la cola de métricas falle después de escribi
     await Training.exists({ _id: payload._id, ownerId: user.id }),
   ).toBeTruthy();
 });
+
+test("descarta copias con otra clave e igual inicio sin perder una nueva sesion", async () => {
+  const { api, payload } = await setup();
+  await api("post", "trainings", payload).expect(201);
+  const snapshot = {
+    trainingRequestId: "other-device",
+    selectedRoutineId: payload.routineId,
+    sessionDate: payload.date,
+    timeEvents: [payload.timeEvents[0]],
+  };
+  const query = new URLSearchParams({
+    localRequestId: "local-copy",
+    routineId: payload.routineId,
+    sessionDate: payload.date,
+    startedAt: payload.timeEvents[0].at,
+  });
+  await api("put", "training-drafts/active", { snapshot }).expect(200);
+  const read = () => api("get", "training-drafts/active?" + query).expect(200);
+  expect((await read()).body).toEqual({ draft: null, completedRequestId: "local-copy" });
+  expect((await api("get", "training-drafts/active")).body.draft).toBeNull();
+  const next = { type: "session_start", at: payload.date + "T17:00:00.000Z" };
+  query.set("startedAt", next.at);
+  await api("put", "training-drafts/active", { snapshot: { ...snapshot, timeEvents: [next] } }).expect(200);
+  const result = (await read()).body;
+  expect(result.completedRequestId).toBeUndefined();
+  expect(result.draft.trainingRequestId).toBe(snapshot.trainingRequestId);
+});
