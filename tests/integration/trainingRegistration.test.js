@@ -390,13 +390,13 @@ test("exige una versión vigente para reemplazar un registro anterior y acepta e
 test("desvincula un borrador finalizado y conserva un borrador más reciente durante la limpieza", async () => {
   const { api, user, payload, saveDraft } = await setup();
   await api("post", "trainings", payload).expect(201);
-  await saveDraft(payload._id).expect(200);
+  await saveDraft(payload._id).expect(409);
   expect((await api("get", "training-drafts/active").expect(200)).body).toEqual(
     { draft: null },
   );
   await saveDraft("new-training", 2000).expect(200);
   const stale = await saveDraft(payload._id, 1000).expect(409);
-  expect(stale.body.code).toBe("STALE_TRAINING_DRAFT");
+  expect(stale.body.code).toBe("TRAINING_ALREADY_COMPLETED");
   await api(
     "delete",
     `training-drafts/active?trainingRequestId=${payload._id}`,
@@ -423,9 +423,9 @@ test("confirma el guardado aunque la cola de métricas falle después de escribi
 
 test("descarta copias con otra clave e igual inicio sin perder una nueva sesion", async () => {
   const { api, payload } = await setup();
-  await api("post", "trainings", payload).expect(201);
   const snapshot = {
     trainingRequestId: "other-device",
+    replacementTraining: { id: payload._id },
     selectedRoutineId: payload.routineId,
     sessionDate: payload.date,
     timeEvents: [payload.timeEvents[0]],
@@ -437,6 +437,9 @@ test("descarta copias con otra clave e igual inicio sin perder una nueva sesion"
     startedAt: payload.timeEvents[0].at,
   });
   await api("put", "training-drafts/active", { snapshot }).expect(200);
+  await api("post", "trainings", payload).expect(201);
+  const late = await api("put", "training-drafts/active", { snapshot }).expect(409);
+  expect(late.body.code).toBe("TRAINING_ALREADY_COMPLETED");
   const read = () => api("get", "training-drafts/active?" + query).expect(200);
   expect((await read()).body).toEqual({ draft: null, completedRequestId: "local-copy" });
   expect((await api("get", "training-drafts/active")).body.draft).toBeNull();

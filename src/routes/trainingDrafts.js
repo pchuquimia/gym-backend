@@ -35,7 +35,7 @@ const addExpectedVersion = (filter, value) => {
 };
 
 // Conflict resolution may rotate the idempotency key on one device.
-// A deliberate replacement can reuse the original timeline, so match it by receipt only.
+// A stale continuation can also point to the saved session as a replacement.
 const wasSaved = (ownerId, actor, snapshot) => {
   const id = snapshot?.trainingRequestId;
   if (typeof id !== "string" || !id) return false;
@@ -47,7 +47,7 @@ const wasSaved = (ownerId, actor, snapshot) => {
   const start = Array.isArray(snapshot.timeEvents)
     ? snapshot.timeEvents.find(event => event?.type === "session_start")?.at
     : snapshot.startedAt;
-  if (!snapshot.replacementTraining && typeof start === "string" &&
+  if (typeof start === "string" &&
       Number.isFinite(Date.parse(start)) && typeof snapshot.selectedRoutineId === "string" &&
       typeof snapshot.sessionDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(snapshot.sessionDate)) {
     alternatives.push({
@@ -115,6 +115,13 @@ router.put("/active", async (req, res, next) => {
       startedById: req.user.id,
     };
     const trainingRequestId = String(snapshot.trainingRequestId).trim();
+    // An older tab may still run its autosave timer after another tab finishes.
+    if (await wasSaved(ownerId, req.user.id, snapshot)) {
+      return res.status(409).json({
+        code: "TRAINING_ALREADY_COMPLETED",
+        error: "Este entrenamiento ya se guard\u00f3.",
+      });
+    }
     const routineId = String(snapshot.selectedRoutineId).trim();
     const sessionDate = String(snapshot.sessionDate || "").slice(0, 10);
     const expiresAt = new Date(Date.now() + DRAFT_TTL_MS);
