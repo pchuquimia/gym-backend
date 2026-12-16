@@ -201,6 +201,18 @@ const UserSchema = new mongoose.Schema(
       externalCustomerId: { type: String, default: null, select: false },
       externalSubscriptionId: { type: String, default: null, select: false },
     },
+    nutritionGoals: {
+      type: new mongoose.Schema(
+        {
+          calories: { type: Number, required: true, min: 1, max: 99999 },
+          protein: { type: Number, min: 1, max: 9999 },
+          carbs: { type: Number, min: 1, max: 9999 },
+          fat: { type: Number, min: 1, max: 9999 },
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     profile: {
       birthDate: { type: String, default: "" },
       gender: { type: String, enum: ["", "female", "male"], default: "" },

@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { NutritionSnapshotSchema } from "./NutritionPlan.js";
+import { NutritionFoodSchema, NutritionSnapshotSchema } from "./NutritionPlan.js";
 import { isoDateKey, maxArrayLength } from "./schemaValidation.js";
 
 const schema = new mongoose.Schema(
@@ -9,6 +9,8 @@ const schema = new mongoose.Schema(
     planId: { type: String, required: true },
     dateKey: isoDateKey(),
     snapshot: { type: NutritionSnapshotSchema, required: true },
+    consumed: { type: Map, of: [NutritionFoodSchema], default: undefined },
+    selectedFoodIndexes: { type: Map, of: [Number], default: undefined },
     completedMealIds: {
       type: [String],
       default: [],

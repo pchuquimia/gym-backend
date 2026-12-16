@@ -250,22 +250,19 @@ test("coach can inspect adherence and deleting the athlete removes nutrition dat
 
 test("food lookup is restricted to coaches and plan snapshots preserve scaled nutrients and source", async () => {
   clearFoodNutritionCache();
+  const sample = {
+    fdcId: 1234,
+    description: "Chicken breast, raw",
+    foodNutrients: [
+      { nutrientId: 1008, value: 120, unitName: "KCAL" },
+      { nutrientId: 1003, value: 22.5, unitName: "G" },
+      { nutrientId: 1004, value: 2.5, unitName: "G" },
+      { nutrientId: 1005, value: 0, unitName: "G" },
+    ],
+  };
   jest.spyOn(global, "fetch").mockResolvedValue({
     ok: true,
-    json: async () => ({
-      foods: [
-        {
-          fdcId: 1234,
-          description: "Chicken breast, raw",
-          foodNutrients: [
-            { nutrientId: 1008, value: 120, unitName: "KCAL" },
-            { nutrientId: 1003, value: 22.5, unitName: "G" },
-            { nutrientId: 1004, value: 2.5, unitName: "G" },
-            { nutrientId: 1005, value: 0, unitName: "G" },
-          ],
-        },
-      ],
-    }),
+    json: async () => ({ foods: [sample] }),
   });
   const path =
     "/api/nutrition/foods/search?q=" +
@@ -276,6 +273,20 @@ test("food lookup is restricted to coaches and plan snapshots preserve scaled nu
     .set("Authorization", auth(coach))
     .expect(200);
   const food = response.body.foods[0];
+  global.fetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({
+      foods: [
+        { ...sample, gtinUpc: "123456789012" },
+        { ...sample, fdcId: 1235, gtinUpc: "123456789013" },
+      ],
+    }),
+  });
+  const scan = await request(app)
+    .get("/api/nutrition/foods/search?q=0123456789012")
+    .set("Authorization", auth(coach))
+    .expect(200);
+  expect(scan.body.foods.map((item) => item.foodId)).toEqual(["1234"]);
   expect(food.protein).toBe(45);
   const body = payload();
   body.meals[0].foods = [food];
@@ -286,6 +297,16 @@ test("food lookup is restricted to coaches and plan snapshots preserve scaled nu
     (await day(athlete).expect(200)).body.day.snapshot.meals[0].foods[0]
       .protein,
   ).toBe(45);
+  const history = await request(app)
+    .get("/api/nutrition/recent")
+    .set("Authorization", auth(athlete))
+    .expect(200);
+  expect(history.body.meals).toHaveLength(1);
+  expect(history.body.meals[0].foods[0].protein).toBe(45);
+  await request(app)
+    .get("/api/nutrition/recent")
+    .set("Authorization", auth(coach))
+    .expect(403);
   food.quantity = "150 g";
   await create(coach, body).expect(400);
 });
@@ -328,16 +349,14 @@ test("unit quantities survive assignment and daily snapshots and reject inconsis
   await create(coach, body).expect(400);
 });
 
-test("only coaches can load available food measures", async () => {
+test("food measures require a plan for athletes", async () => {
   clearFoodNutritionCache();
-  jest
-    .spyOn(global, "fetch")
-    .mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        foodPortions: [{ id: 1, amount: 1, gramWeight: 50, modifier: "large" }],
-      }),
-    });
+  jest.spyOn(global, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      foodPortions: [{ id: 1, amount: 1, gramWeight: 50, modifier: "large" }],
+    }),
+  });
   const path = "/api/nutrition/foods/1234/portions";
   await request(app).get(path).set("Authorization", auth(athlete)).expect(403);
   const response = await request(app)
@@ -346,5 +365,251 @@ test("only coaches can load available food measures", async () => {
     .expect(200);
   expect(response.body.portions).toEqual([
     { id: "1", label: "grande", gramWeight: 50 },
+  ]);
+  await create(coach, payload()).expect(201);
+  await request(app).get(path).set("Authorization", auth(athlete)).expect(200);
+});
+test("analyzes without storing the image, saves adjusted portions and preserves the plan", async () => {
+  const plan = (await create(coach, payload()).expect(201)).body.plan;
+  const mealId = plan.content.meals[0].mealId;
+  const base = { planId: plan._id, mealId, dateKey: today() };
+  const analyze = (user, image) =>
+    request(app)
+      .post("/api/nutrition/analyze")
+      .set("Authorization", auth(user))
+      .send({ ...base, image });
+  const jpeg =
+    "data:image/jpeg;base64," +
+    Buffer.concat([
+      Buffer.from([255, 216, 255]),
+      Buffer.alloc(70),
+      Buffer.from([255, 217]),
+    ]).toString("base64");
+  await analyze(coach, jpeg).expect(403);
+  const otherAthlete = await account({
+    assignedTrainerId: coach.id,
+    trainingMode: "coach_managed",
+  });
+  await analyze(otherAthlete, jpeg).expect(404);
+  await analyze(athlete, "wrong").expect(400);
+  const key = process.env.OPENAI_API_KEY;
+  const mock = jest.spyOn(global, "fetch");
+  try {
+    delete process.env.OPENAI_API_KEY;
+    await analyze(athlete, jpeg).expect(503);
+    process.env.OPENAI_API_KEY = "test";
+    const result = (foods) => ({
+      ok: true,
+      json: async () => ({
+        status: "completed",
+        output: [
+          {
+            content: [{ type: "output_text", text: JSON.stringify({ foods }) }],
+          },
+        ],
+      }),
+    });
+    mock
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValueOnce(result([{ name: "Arroz", grams: -100 }]))
+      .mockResolvedValueOnce(result([]))
+      .mockResolvedValueOnce(
+        result([
+          {
+            name: "Arroz",
+            grams: 150,
+            x: 62,
+            y: 44,
+            calories: 130,
+            protein: 3,
+            carbs: 28,
+            fat: 0.3,
+          },
+        ]),
+      );
+    await analyze(athlete, jpeg).expect(502);
+    await analyze(athlete, jpeg).expect(422);
+    await analyze(athlete, jpeg).expect(422);
+    const { foods } = (await analyze(athlete, jpeg).expect(200)).body;
+    const [url, options] = mock.mock.calls.at(-1);
+    expect(url).toBe("https://api.openai.com/v1/responses");
+    const sent = JSON.parse(options.body);
+    expect(sent.store).toBe(false);
+    expect(sent.text.format.type).toBe("json_schema");
+    expect(sent.input[0].content[0].image_url).toBe(jpeg);
+    expect(options.body).not.toContain(athlete.email);
+    expect(foods[0].calories).toBe(195);
+    expect(foods[0].position).toEqual({ x: 62, y: 44 });
+    expect(await NutritionDay.countDocuments()).toBe(0);
+    foods[0].quantity = "200 g";
+    foods[0].nutritionSource.grams = 200;
+    const save = () =>
+      request(app)
+        .patch("/api/nutrition/day")
+        .set("Authorization", auth(athlete))
+        .send({ ...base, completed: true, foods });
+    const saved = (await save().expect(200)).body;
+    expect(saved.day.consumed[mealId][0].calories).toBe(260);
+    expect(saved.day.consumed[mealId][0].position).toBeUndefined();
+    expect(saved.plan.content.meals[0].foods[0].calories).toBe(300);
+    expect(JSON.stringify(saved)).not.toContain(jpeg);
+    await save().expect(200);
+    const view = (
+      await day(coach, today(), "&athleteId=" + athlete.id).expect(200)
+    ).body;
+    expect(view.day.consumed[mealId]).toHaveLength(1);
+    expect(view.canComplete).toBe(false);
+    await complete(athlete, plan, mealId, false).expect(200);
+    expect((await day(athlete)).body.day.consumed?.[mealId]).toBeUndefined();
+  } finally {
+    mock.mockRestore();
+    if (key === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = key;
+  }
+});
+
+test("admin records a personal meal without assigning a plan", async () => {
+  const admin = await account({ role: "Admin" });
+  const { plan, canComplete } = (await day(admin).expect(200)).body;
+  expect(canComplete).toBe(true);
+  const mealId = plan.content.meals[0].mealId;
+  const entry = {
+    dateKey: today(),
+    mealId,
+    planId: plan._id,
+    completed: true,
+    foods: [{ name: "Huevo", quantity: "2 unidades", calories: 150 }],
+  };
+  await request(app)
+    .patch("/api/nutrition/day")
+    .set("Authorization", auth(admin))
+    .send(entry)
+    .expect(200);
+  expect((await day(admin)).body.day.consumed[mealId][0].calories).toBe(150);
+  expect(await NutritionPlan.countDocuments()).toBe(0);
+  expect((await day(athlete)).body.day).toBeNull();
+});
+
+test("personal targets and food checks stay with the admin's own diary", async () => {
+  const admin = await account({ role: "Admin" });
+  const goals = { calories: 2100, protein: 120 };
+  const setGoals = (user, values) =>
+    request(app)
+      .patch("/api/nutrition/goals")
+      .set("Authorization", auth(user))
+      .send({ goals: values });
+  await setGoals(athlete, goals).expect(403);
+  await setGoals(admin, { calories: -1 }).expect(400);
+  await setGoals(admin, goals).expect(200);
+  const { plan, goals: current } = (await day(admin)).body;
+  expect(current).toEqual(goals);
+  expect((await day(athlete)).body.goals).toBeUndefined();
+  const mealId = plan.content.meals[0].mealId;
+  const update = (changes) =>
+    request(app)
+      .patch("/api/nutrition/day")
+      .set("Authorization", auth(admin))
+      .send({
+        dateKey: today(),
+        mealId,
+        planId: plan._id,
+        completed: false,
+        ...changes,
+      });
+  const foods = [
+    { name: "Pan", quantity: "30 g" },
+    { name: "Huevo", quantity: "1 unidad" },
+  ];
+  await update({ foods, selectedFoodIndexes: [0] }).expect(200);
+  await update({ selectedFoodIndexes: [2] }).expect(400);
+  await update({ selectedFoodIndexes: [1] }).expect(200);
+  const recent = await request(app)
+    .get("/api/nutrition/recent")
+    .set("Authorization", auth(admin))
+    .expect(200);
+  expect(recent.body.meals[0].foods.map((item) => item.name)).toEqual([
+    "Huevo",
+  ]);
+  await update({ selectedFoodIndexes: [] }).expect(200);
+  expect((await day(admin)).body.day.consumed[mealId]).toHaveLength(2);
+  const restored = (await update({ completed: true }).expect(200)).body;
+  expect(restored.day.completedMealIds).toEqual([mealId]);
+  expect(restored.goals).toEqual(goals);
+  await setGoals(admin, null).expect(200);
+  expect((await day(admin)).body.goals).toBeUndefined();
+});
+
+test("partial selections persist by plan index without marking the whole meal", async () => {
+  const body = payload();
+  body.meals[0].foods.push({ name: "Pan", quantity: "1 unidad", calories: 90 });
+  const plan = (await create(coach, body).expect(201)).body.plan;
+  const mealId = body.meals[0].mealId;
+  const select = (selectedFoodIndexes) =>
+    request(app)
+      .patch("/api/nutrition/day")
+      .set("Authorization", auth(athlete))
+      .send({
+        planId: plan._id,
+        mealId,
+        dateKey: today(),
+        completed: false,
+        selectedFoodIndexes,
+      });
+  await select([3]).expect(400);
+  await select([0, 0]).expect(400);
+  await select([1]).expect(200);
+  const partial = (await day(athlete)).body.day;
+  expect(partial.selectedFoodIndexes[mealId]).toEqual([1]);
+  const history = await request(app)
+    .get("/api/nutrition/recent")
+    .set("Authorization", auth(athlete))
+    .expect(200);
+  expect(history.body.meals[0].foods.map((item) => item.name)).toEqual(["Pan"]);
+  const week = (user) =>
+    request(app)
+      .get("/api/nutrition/week?start=" + today())
+      .set("Authorization", auth(user));
+  expect((await week(athlete).expect(200)).body.days).toEqual([today()]);
+  expect(
+    (await week(await account({ role: "Admin" })).expect(200)).body.days,
+  ).toEqual([]);
+  expect(partial.completedMealIds).toEqual([]);
+  await complete(athlete, plan, mealId).expect(200);
+  expect(
+    (await day(athlete)).body.day.selectedFoodIndexes?.[mealId],
+  ).toBeUndefined();
+  await select([0]).expect(200);
+  await select([]).expect(200);
+  expect((await week(athlete).expect(200)).body.days).toEqual([]);
+  expect((await day(athlete)).body.day.completedMealIds).toEqual([]);
+  expect(
+    (await day(athlete)).body.day.selectedFoodIndexes?.[mealId],
+  ).toBeUndefined();
+});
+
+test("custom foods only replace the selected meal on the selected day", async () => {
+  const plan = (await create(coach, payload()).expect(201)).body.plan;
+  const [first, second] = plan.content.meals;
+  const save = (mealId, foods, completed = true) =>
+    request(app)
+      .patch("/api/nutrition/day")
+      .set("Authorization", auth(athlete))
+      .send({ planId: plan._id, dateKey: today(), mealId, foods, completed });
+  const food = { name: "Huevo", quantity: "1 unidad", calories: 75 };
+  await save(first.mealId, []).expect(400);
+  await save(first.mealId, [food], false).expect(400);
+  await save(first.mealId, [food]).expect(200);
+  await save(second.mealId, [{ ...food, name: "Tostada" }]).expect(200);
+  await save(first.mealId, [
+    { ...food, quantity: "2 unidades", calories: 150 },
+  ]).expect(200);
+  const { consumed } = (await day(athlete)).body.day;
+  expect(consumed[first.mealId]).toHaveLength(1);
+  expect(consumed[first.mealId][0].calories).toBe(150);
+  expect(consumed[second.mealId][0].name).toBe("Tostada");
+  expect((await day(athlete, nextDay())).body.day).toBeNull();
+  await complete(athlete, plan, first.mealId, false).expect(200);
+  expect((await day(athlete)).body.day.completedMealIds).toEqual([
+    second.mealId,
   ]);
 });

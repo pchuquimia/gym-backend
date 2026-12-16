@@ -1,3 +1,8 @@
+import {
+  chickenOptions,
+  catalogMeasure,
+  catalogOptions,
+} from "./foodCatalog.js";
 const cache = new Map();
 const pending = new Map();
 const portionCache = new Map();
@@ -12,33 +17,104 @@ const normalize = (text) =>
     .toLowerCase()
     .trim();
 const aliases = [
+  ["carne de pollo", "chicken"],
+  ["pollo a la naranja", "chicken orange"],
+  ["pollo a la barbacoa", "chicken barbecue"],
+  ["pollo al chipotle", "chicken chipotle"],
+  ["muslo de pollo", "chicken thigh"],
+  ["pierna de pollo", "chicken drumstick"],
+  ["alitas de pollo", "chicken wing"],
+  ["ala de pollo", "chicken wing"],
+  ["filete de pollo", "chicken fillet"],
   ["pechuga de pollo", "chicken breast"],
   ["pechuga", "chicken breast"],
+  ["arroz frito", "fried rice"],
   ["arroz integral", "brown rice"],
   ["arroz blanco", "white rice"],
   ["clara de huevo", "egg white"],
   ["claras de huevo", "egg white"],
+  ["carne de cerdo", "pork"],
+  ["carne de vaca", "beef"],
   ["carne de res", "beef"],
+  ["carne molida de res", "ground beef"],
   ["carne molida", "ground beef"],
+  ["carne asada", "roast beef"],
+  ["bistec", "beef steak"],
+  ["lomo de res", "beef tenderloin"],
+  ["costillas de res", "beef shortribs"],
+  ["carne", "beef"],
+  ["res", "beef"],
+  ["cerdo", "pork"],
+  ["pescado", "fish"],
+  ["pavo", "turkey"],
   ["yogur griego", "greek yogurt"],
   ["leche descremada", "skim milk"],
+  ["leche entera", "whole milk"],
+  ["leche", "milk"],
+  ["yogur", "yogurt"],
+  ["yogurt", "yogurt"],
+  ["queso", "cheese"],
+  ["mantequilla", "butter"],
+  ["manzanas", "apple"],
+  ["manzana", "apple"],
+  ["pera", "pear"],
+  ["uva", "grape"],
+  ["sandia", "watermelon"],
+  ["naranja", "orange"],
+  ["fresa", "strawberry"],
+  ["pina", "pineapple"],
+  ["durazno", "peach"],
+  ["tomate", "tomato"],
+  ["zanahoria", "carrot"],
+  ["lechuga", "lettuce"],
+  ["pepino", "cucumber"],
+  ["cebolla", "onion"],
+  ["espinaca", "spinach"],
+  ["frijoles", "beans"],
+  ["garbanzos", "chickpeas"],
+  ["maiz", "corn"],
+  ["mani", "peanut"],
+  ["almendra", "almond"],
+  ["nueces", "walnuts"],
+  ["fideos", "pasta"],
+  ["cafe", "coffee"],
+  ["azucar", "sugar"],
+  ["miel", "honey"],
+  ["agua", "water"],
+  ["jamon", "ham"],
+  ["aceite de oliva", "olive oil"],
+  ["aceite", "oil"],
+  ["chocolate", "chocolate"],
   ["pollo", "chicken"],
   ["arroz", "rice"],
   ["avena", "oats"],
+  ["huevos revueltos", "scrambled egg"],
+  ["huevos fritos", "fried egg"],
   ["huevos", "egg"],
   ["huevo", "egg"],
+  ["papas fritas", "potato french fries"],
+  ["papas", "potato"],
   ["papa", "potato"],
   ["patata", "potato"],
+  ["platanos", "banana"],
   ["platano", "banana"],
   ["banana", "banana"],
   ["atun", "tuna"],
   ["salmon", "salmon"],
   ["brocoli", "broccoli"],
   ["lentejas", "lentils"],
+  ["lenteja", "lentils"],
   ["quinua", "quinoa"],
   ["quinoa", "quinoa"],
   ["pan integral", "whole wheat bread"],
-  ["aceite de oliva", "olive oil"],
+  ["pan blanco", "white bread"],
+  ["pan frances", "french bread"],
+  ["pan de centeno", "rye bread"],
+  ["pan de avena", "oatmeal bread"],
+  ["pan de molde", "bread"],
+  ["panes", "bread"],
+  ["pan", "bread"],
+
   ["aguacate", "avocado"],
   ["palta", "avocado"],
 ];
@@ -83,6 +159,16 @@ export const translateFoodQuery = (food) => {
     }
   }
   for (const [spanish, english] of [
+    ["revuelto", "scrambled"],
+    ["duro", "hard-boiled"],
+    ["tostado", "toasted"],
+    ["asado", "roasted"],
+    ["asada", "roasted"],
+    ["guisado", "stewed"],
+    ["guisada", "stewed"],
+    ["molido", "ground"],
+    ["empanizado", "breaded"],
+    ["desmenuzado", "shredded"],
     ["a la plancha", "grilled"],
     ["a la parrilla", "grilled"],
     ["al horno", "roasted"],
@@ -152,14 +238,18 @@ export const normalizeUsdaFood = (food) => {
     foodId: String(food.fdcId),
     description,
     preparation,
+    measures: (Array.isArray(food.foodMeasures) ? food.foodMeasures : [])
+      .map((m) => catalogMeasure(m?.disseminationText, m?.gramWeight))
+      .filter(Boolean),
     per100g,
     sourceUrl: `https://fdc.nal.usda.gov/food-details/${food.fdcId}/nutrients`,
   };
 };
-const findFoods = async (query) => {
-  const cached = cache.get(query);
+const findFoods = async (query, barcode = false) => {
+  const cacheKey = barcode ? "gtin:" + query : query;
+  const cached = cache.get(cacheKey);
   if (cached?.expiresAt > Date.now()) return cached.foods;
-  if (pending.has(query)) return pending.get(query);
+  if (pending.has(cacheKey)) return pending.get(cacheKey);
   const key =
     process.env.USDA_API_KEY ||
     (process.env.NODE_ENV !== "production" ? "DEMO_KEY" : "");
@@ -179,8 +269,12 @@ const findFoods = async (query) => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             query,
-            dataType: ["Foundation", "SR Legacy"],
-            pageSize: 40,
+            dataType: barcode
+              ? ["Branded"]
+              : query === "chicken"
+                ? ["Foundation", "Survey (FNDDS)"]
+                : ["Foundation", "Survey (FNDDS)", "SR Legacy"],
+            pageSize: barcode ? 40 : query.includes(" ") ? 80 : 200,
           }),
           signal: AbortSignal.timeout(10_000),
         },
@@ -211,6 +305,12 @@ const findFoods = async (query) => {
       );
     }
     const foods = (Array.isArray(data.foods) ? data.foods : [])
+      .filter(
+        (food) =>
+          !barcode ||
+          (food.gtinUpc &&
+            String(food.gtinUpc).padStart(14, "0") === query.padStart(14, "0")),
+      )
       .map(normalizeUsdaFood)
       .filter(Boolean)
       .sort((a, b) => {
@@ -221,41 +321,53 @@ const findFoods = async (query) => {
             ? 10
             : 0;
         return penalty(a) - penalty(b);
-      })
-      .slice(0, 8);
-    cache.set(query, { foods, expiresAt: Date.now() + CACHE_MS });
+      });
+    cache.set(cacheKey, { foods, expiresAt: Date.now() + CACHE_MS });
     while (cache.size > 128) cache.delete(cache.keys().next().value);
     return foods;
-  })().finally(() => pending.delete(query));
-  pending.set(query, operation);
+  })().finally(() => pending.delete(cacheKey));
+  pending.set(cacheKey, operation);
   return operation;
 };
 export const searchFoodNutrition = async (input) => {
-  const { grams, food } = parseFoodQuantity(input);
-  const query = translateFoodQuery(food);
-  const foods = await findFoods(query);
+  const barcode = /^(?:\d{8}|\d{12,14})$/.test(input);
+  const { grams, food } = barcode
+    ? { grams: 100, food: input }
+    : parseFoodQuantity(input);
+  const query = barcode ? food : translateFoodQuery(food);
+  const foods = await findFoods(query, barcode);
+  const chicken = /^chicken(?: |$)/.test(query)
+    ? chickenOptions(foods, query)
+    : [];
+  const options = barcode
+    ? foods
+        .slice(0, 15)
+        .map((item) => ({ food: item, name: item.description.slice(0, 120) }))
+    : chicken.length
+      ? chicken
+      : catalogOptions(foods, query, food);
   return {
     grams,
     query,
     demo: !process.env.USDA_API_KEY,
     source: "USDA FoodData Central",
     attributionUrl: "https://fdc.nal.usda.gov/",
-    foods: foods.map((item) => ({
-      ...item,
-      name: `${food} · ${item.preparation}${/skinless|meat only/i.test(item.description) ? ", sin piel" : /meat and skin/i.test(item.description) ? ", con piel" : ""}`.slice(
-        0,
-        120,
-      ),
-      quantity: `${grams} g`,
-      ...scaleNutrients(item.per100g, grams),
-      nutritionSource: {
-        provider: "usda",
-        foodId: item.foodId,
-        description: item.description,
-        grams,
-        per100g: item.per100g,
-      },
-    })),
+    foods: options.map(
+      ({ food: { measures: _measures, ...item }, name, portion }) => ({
+        ...item,
+        name,
+        ...(portion ? { suggestedPortion: portion } : {}),
+        quantity: `${grams} g`,
+        ...scaleNutrients(item.per100g, grams),
+        nutritionSource: {
+          provider: "usda",
+          foodId: item.foodId,
+          description: item.description,
+          grams,
+          per100g: item.per100g,
+        },
+      }),
+    ),
   };
 };
 export const clearFoodNutritionCache = () => {
@@ -269,6 +381,13 @@ export const normalizeFoodPortions = (food) =>
   (Array.isArray(food?.foodPortions) ? food.foodPortions : []).flatMap(
     (portion, index) => {
       if (!portion) return [];
+      if (!portion.amount && /^\d+$/.test(portion.modifier)) {
+        const measure = catalogMeasure(
+          portion.portionDescription,
+          portion.gramWeight,
+        );
+        return measure ? [{ id: String(portion.id ?? index), ...measure }] : [];
+      }
       const amount = Number(portion.amount);
       const gramWeight = Number(portion.gramWeight) / amount;
       const description = String(

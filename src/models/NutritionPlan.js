@@ -2,6 +2,61 @@ import mongoose from "mongoose";
 import { isoDateKey, maxArrayLength } from "./schemaValidation.js";
 
 const nutrient = () => ({ type: Number, min: 0, max: 10000, default: null });
+export const NutritionFoodSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true, maxlength: 120 },
+    quantity: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 100,
+    },
+    nutritionSource: {
+      type: new mongoose.Schema(
+        {
+          provider: { type: String, enum: ["usda", "photo"], required: true },
+          foodId: { type: String },
+          description: { type: String, maxlength: 300 },
+          grams: { type: Number, required: true, min: 0.1, max: 5000 },
+          portion: {
+            type: new mongoose.Schema(
+              {
+                amount: {
+                  type: Number,
+                  required: true,
+                  min: 0.001,
+                  max: 50000,
+                },
+                label: { type: String, required: true, maxlength: 80 },
+                gramWeight: {
+                  type: Number,
+                  required: true,
+                  min: 0.1,
+                  max: 5000,
+                },
+              },
+              { _id: false },
+            ),
+            default: undefined,
+          },
+          per100g: {
+            calories: nutrient(),
+            protein: nutrient(),
+            carbs: nutrient(),
+            fat: nutrient(),
+          },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    calories: nutrient(),
+    protein: nutrient(),
+    carbs: nutrient(),
+    fat: nutrient(),
+  },
+  { _id: false },
+);
 export const NutritionMealSchema = new mongoose.Schema(
   {
     mealId: { type: String, required: true, maxlength: 80 },
@@ -9,63 +64,7 @@ export const NutritionMealSchema = new mongoose.Schema(
     time: { type: String, default: "", maxlength: 5 },
     notes: { type: String, trim: true, maxlength: 1000, default: "" },
     foods: {
-      type: [
-        new mongoose.Schema(
-          {
-            name: { type: String, required: true, trim: true, maxlength: 120 },
-            quantity: {
-              type: String,
-              required: true,
-              trim: true,
-              maxlength: 100,
-            },
-            nutritionSource: {
-              type: new mongoose.Schema(
-                {
-                  provider: { type: String, enum: ["usda"], required: true },
-                  foodId: { type: String, required: true },
-                  description: { type: String, required: true, maxlength: 300 },
-                  grams: { type: Number, required: true, min: 0.1, max: 5000 },
-                  portion: {
-                    type: new mongoose.Schema(
-                      {
-                        amount: {
-                          type: Number,
-                          required: true,
-                          min: 0.001,
-                          max: 50000,
-                        },
-                        label: { type: String, required: true, maxlength: 80 },
-                        gramWeight: {
-                          type: Number,
-                          required: true,
-                          min: 0.1,
-                          max: 5000,
-                        },
-                      },
-                      { _id: false },
-                    ),
-                    default: undefined,
-                  },
-                  per100g: {
-                    calories: nutrient(),
-                    protein: nutrient(),
-                    carbs: nutrient(),
-                    fat: nutrient(),
-                  },
-                },
-                { _id: false },
-              ),
-              default: null,
-            },
-            calories: nutrient(),
-            protein: nutrient(),
-            carbs: nutrient(),
-            fat: nutrient(),
-          },
-          { _id: false },
-        ),
-      ],
+      type: [NutritionFoodSchema],
       validate: maxArrayLength(30, "Los alimentos"),
       required: true,
     },
