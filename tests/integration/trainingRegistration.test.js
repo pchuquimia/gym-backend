@@ -90,6 +90,23 @@ const setup = async () => {
   return { api, user, routine, payload, saveDraft };
 };
 
+test("el coach registra la sesión en el historial del alumno vinculado", async () => {
+  const { user, api, payload } = await setup();
+  const coach = await User.create({
+    name: "Coach de pruebas", role: "Entrenador",
+    email: `${crypto.randomUUID()}@example.invalid`,
+    password: crypto.randomBytes(32).toString("hex"), activeSessions: [{ sessionId }],
+  });
+  await User.findByIdAndUpdate(user.id, { assignedTrainerId: coach.id, trainingMode: "coach_managed" });
+  const token = jwt.sign({ id: coach.id, sid: sessionId }, process.env.JWT_SECRET, { expiresIn: "5m" });
+  await request(app).post("/api/trainings").set("Authorization", `Bearer ${token}`)
+    .send({ ...payload, ownerId: user.id }).expect(201);
+  const { body } = await api("get", `trainings/${payload._id}`).expect(200);
+  expect(body).toMatchObject({ ownerId: user.id, sessionType: "supervised", supervisedBy: coach.id });
+  expect(body.exercises[0].sets[0].entries[0]).toMatchObject({ weightKg: 60, reps: 8 });
+  expect(await Training.countDocuments({ ownerId: coach.id })).toBe(0);
+});
+
 test("el detalle guardado reparte un minuto en diez segundos de trabajo y cincuenta de descanso", async () => {
   const { api, payload } = await setup();
   const at = (seconds) => new Date(Date.parse(payload.timeEvents[0].at) + seconds * 1000).toISOString();

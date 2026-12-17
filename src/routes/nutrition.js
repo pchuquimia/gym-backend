@@ -319,11 +319,11 @@ router.get("/recent", async (req, res, next) => {
 
 router.get("/week", async (req, res, next) => {
   try {
-    if (!canRecord(req)) throw fail("No autorizado", 403);
+    if (!canRecord(req) && !req.query.athleteId) throw fail("No autorizado", 403);
     const start = dateKey(req.query.start);
     const end = new Date(start + "T12:00:00Z");
     end.setUTCDate(end.getUTCDate() + 6);
-    const scope = await resolveScope(req);
+    const scope = await resolveScope(req, req.query.athleteId);
     if (!scope) return res.json({ days: [] });
     const entries = await NutritionDay.find({
       ...scope,

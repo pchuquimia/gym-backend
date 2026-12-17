@@ -568,6 +568,55 @@ test("la ficha, el informe y la cartera separan actividad libre de adherencia", 
   expect(updated.body.outsidePlan).toBe(1);
 });
 
+test("personaliza un día sin modificar la plantilla ni el otro día y conserva la copia al editar", async () => {
+  const original = { exerciseId: "press", name: "Press", sets: 3 };
+  await Routine.create({ _id: "src", ownerId: coach.id, name: "Torso", exercises: [original] });
+  const path = `/api/coach/athletes/${athlete.id}/plans`;
+  const payload = {
+    name: "Semana individual", durationWeeks: 4, startDate: today, scheduleMode: "fixed",
+    weeklySchedule: Array.from({ length: 7 }, (_, i) => ({
+      dayIndex: i + 1, type: i < 2 ? "training" : "rest", sourceRoutineId: i < 2 ? "src" : null,
+    })),
+  };
+  payload.weeklySchedule[0].customRoutine = { name: "Adaptada", exercises: [{ ...original, sets: 0 }] };
+  await request(app).post(path).set("Authorization", token(coach)).send(payload).expect(400);
+  payload.weeklySchedule[0].customRoutine.exercises[0].sets = 5;
+  const { body } = await request(app).post(path).set("Authorization", token(coach)).send(payload).expect(201);
+  const [first, second] = body.weeklySchedule;
+  expect(first.routineId).not.toBe(second.routineId);
+  const update = () => request(app).put(`${path}/${body._id}`).set("Authorization", token(coach))
+    .send({ ...payload, weeklySchedule: body.weeklySchedule }).expect(200);
+  await update();
+  expect((await Routine.findById(first.routineId)).exercises[0].sets).toBe(5);
+  first.customRoutine = { name: "Cambio", exercises: [{ ...original, sets: 4 }] };
+  const changed = await update();
+  expect(changed.body.weeklySchedule[0].routineId).toBe(first.routineId);
+  expect((await Routine.findById(first.routineId)).exercises[0].sets).toBe(4);
+  for (const id of [second.routineId, "src"]) expect((await Routine.findById(id)).exercises[0].sets).toBe(3);
+});
+
+test("editar la semana conserva la copia personalizada y la fecha de fin ampliada", async () => {
+  await Routine.create({ _id: "source-legs", ownerId: coach.id, name: "Piernas" });
+  await Routine.create({
+    _id: "lower-a", ownerId: athlete.id, trainingPlanId: plan.id,
+    sourceRoutineId: "source-legs", name: "Piernas individual",
+  });
+  await request(app).put(`/api/coach/athletes/${athlete.id}/plans/${plan.id}`)
+    .set("Authorization", token(coach))
+    .send({
+      name: "Plan ajustado", durationWeeks: 65, startDate: "2026-10-01", scheduleMode: "fixed",
+      weeklySchedule: Array.from({ length: 7 }, (_, index) => ({
+        dayIndex: index + 1, type: index === 3 ? "training" : "rest",
+        sourceRoutineId: index === 3 ? "source-legs" : undefined,
+      })),
+    })
+    .expect(200);
+  const updated = await TrainingPlan.findById(plan.id);
+  expect(updated.endDate).toEqual(plan.endDate);
+  expect(updated.weeklySchedule[3].routineId).toBe("lower-a");
+  expect((await Routine.findById("lower-a")).name).toBe("Piernas individual");
+});
+
 test.each(["active", "scheduled"])("editar un plan publicado (%s) sin completar sus rutinas conserva el plan y sus rutinas", async (status) => {
   await TrainingPlan.updateOne({ _id: plan.id }, { $set: { status } });
   const routine = await Routine.create({

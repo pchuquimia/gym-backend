@@ -570,6 +570,9 @@ test("partial selections persist by plan index without marking the whole meal", 
       .get("/api/nutrition/week?start=" + today())
       .set("Authorization", auth(user));
   expect((await week(athlete).expect(200)).body.days).toEqual([today()]);
+  const review = (actor) => week(actor).query({ athleteId: athlete.id });
+  expect((await review(coach).expect(200)).body.days).toEqual([today()]);
+  await review(outsider).expect(403);
   expect(
     (await week(await account({ role: "Admin" })).expect(200)).body.days,
   ).toEqual([]);

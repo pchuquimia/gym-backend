@@ -1121,6 +1121,80 @@ router.post(
   },
 );
 
+// Only exercise programming may be overridden. Ownership, source and progress
+// always come from the verified template and the athlete's plan.
+function validDayRoutine(day) {
+  const custom = day?.customRoutine;
+  if (custom == null) return true;
+  return day.type === "training" && Boolean(day.sourceRoutineId) &&
+    typeof custom.name === "string" && custom.name.trim().length > 0 && custom.name.length <= 100 &&
+    Array.isArray(custom.exercises) && custom.exercises.length <= 100 &&
+    custom.exercises.some(item => item && !item.isExtra) &&
+    custom.exercises.every(item => typeof item?.exerciseId === "string" && item.exerciseId.trim() &&
+      typeof item.name === "string" && item.name.trim() &&
+      Number.isInteger(item.sets) && item.sets > 0 && item.sets <= 100);
+}
+
+async function preparePlanRoutines(plan, schedule, sources, existing, branch, active) {
+  const byId = new Map(existing.map(item => [String(item._id), item]));
+  const shared = new Map(existing.filter(item => !item.trainingPlanSlotId)
+    .map(item => [String(item.sourceRoutineId), item]));
+  const selected = new Map();
+  const templates = new Map(sources.map(item => [String(item._id), item]));
+  for (const day of schedule) {
+    const source = templates.get(day.sourceRoutineId);
+    if (!source) {
+      day.routineId = null;
+      continue;
+    }
+    const custom = day.customRoutine;
+    const previous = byId.get(day.routineId) || (custom && existing.find(item =>
+      item.trainingPlanSlotId === day.slotId && item.sourceRoutineId === day.sourceRoutineId));
+    const ownCopy = previous?.trainingPlanSlotId === day.slotId &&
+      previous.sourceRoutineId === day.sourceRoutineId;
+    let assigned = ownCopy ? previous : !custom && shared.get(day.sourceRoutineId);
+    if (!assigned) {
+      assigned = new Routine({
+        _id: `routine_${crypto.randomUUID()}`,
+        name: source.name,
+        description: source.description || "",
+        templateGroup: source.templateGroup || "",
+        goal: source.goal || "",
+        level: source.level || "",
+        tags: source.tags || [],
+        exerciseOrderMode: source.exerciseOrderMode || "free",
+        branch: branch || "general",
+        exercises: source.exercises || [],
+        ownerId: String(plan.athleteId),
+        progressMode: "fresh",
+        progressScopeId: `scope_${crypto.randomUUID()}`,
+        sourceRoutineId: source._id,
+        sourceRoutineVersion: Number(source.version || 1),
+        kind: "assigned",
+        assignedByCoachId: String(plan.coachId),
+        assignedAt: new Date(),
+        trainingPlanId: String(plan._id),
+        trainingPlanSlotId: custom ? day.slotId : null,
+        assignmentType: "plan",
+      });
+      if (!custom) shared.set(day.sourceRoutineId, assigned);
+    }
+    if (custom) {
+      assigned.name = custom.name.trim();
+      assigned.exercises = custom.exercises;
+      assigned.description = custom.exercises.length === 1 ? "1 ejercicio." : `${custom.exercises.length} ejercicios.`;
+      assigned.exerciseOrderMode = custom.exerciseOrderMode === "muscle_blocks" ? "muscle_blocks" : "free";
+      if (!assigned.isNew) assigned.version += 1;
+    }
+    assigned.isArchived = !active;
+    assigned.isAvailableForTraining = active;
+    day.routineId = assigned._id;
+    selected.set(assigned._id, assigned);
+  }
+  for (const routine of selected.values()) await routine.validate();
+  return [...selected.values()];
+}
+
 const normalizeSchedule = (value, scheduleMode = "fixed") => {
   const sequential = scheduleMode !== "fixed";
   if (
@@ -1128,6 +1202,7 @@ const normalizeSchedule = (value, scheduleMode = "fixed") => {
     (sequential ? value.length < 2 || value.length > 28 : value.length !== 7)
   )
     return null;
+  if (value.some(day => !day || !validDayRoutine(day))) return null;
   let trainingOrder = 0;
   const days = value.map((day, index) => {
     const type = ["training", "rest", "recovery"].includes(day.type)
@@ -1135,6 +1210,7 @@ const normalizeSchedule = (value, scheduleMode = "fixed") => {
       : "training";
     if (type === "training") trainingOrder += 1;
     return {
+      customRoutine: day.customRoutine,
       slotId: String(day.slotId || `slot_${Number(day.dayIndex) || index + 1}`),
       order: type === "training" ? trainingOrder : index + 1,
       dayIndex: Number(day.dayIndex),
@@ -1152,6 +1228,7 @@ const normalizeSchedule = (value, scheduleMode = "fixed") => {
   });
   const indexes = new Set(days.map((day) => day.dayIndex));
   if (
+    new Set(days.map(day => day.slotId)).size !== days.length ||
     indexes.size !== days.length ||
     [...indexes].some((index) => index < 1 || index > days.length)
   ) {
@@ -1575,7 +1652,7 @@ router.get("/athletes/:athleteId/overview", async (req, res, next) => {
           })
             .sort({ updatedAt: -1 })
             .select(
-              "name branch exercises assignedByCoachId assignedAt trainingPlanId assignmentType isArchived isAvailableForTraining updatedAt",
+              "name branch exercises exerciseOrderMode assignedByCoachId assignedAt trainingPlanId trainingPlanSlotId assignmentType isArchived isAvailableForTraining updatedAt",
             )
             .lean(),
           Training.find({ ownerId })
@@ -1818,46 +1895,13 @@ router.post("/athletes/:athleteId/plans", async (req, res, next) => {
     });
     createdPlanId = plan._id;
 
-    const assignedRoutineBySource = new Map();
-    for (const source of sources) {
-      const routineId = `routine_${crypto.randomUUID()}`;
-      const assignedRoutine = await Routine.create({
-        _id: routineId,
-        name: source.name,
-        description: source.description || "",
-        templateGroup: source.templateGroup || "",
-        goal: source.goal || "",
-        level: source.level || "",
-        tags: source.tags || [],
-        exerciseOrderMode: source.exerciseOrderMode || "free",
-        branch: req.body.branch || "general",
-        exercises: source.exercises || [],
-        ownerId: athlete._id.toString(),
-        progressMode: "fresh",
-        progressScopeId: `scope_${crypto.randomUUID()}`,
-        sourceRoutineId: source._id,
-        sourceRoutineVersion: Number(source.version || 1),
-        kind: "assigned",
-        version: 1,
-        assignedByCoachId: req.user.id,
-        assignedAt: new Date(),
-        trainingPlanId: String(plan._id),
-        assignmentType: "plan",
-        isArchived: true,
-        isAvailableForTraining: false,
-      });
-      createdRoutineIds.push(routineId);
-      assignedRoutineBySource.set(String(source._id), assignedRoutine._id);
+    const copies = await preparePlanRoutines(plan, schedule, sources, [], req.body.branch, false);
+    plan.weeklySchedule = schedule;
+    await plan.validate();
+    for (const copy of copies) {
+      await copy.save();
+      createdRoutineIds.push(copy._id);
     }
-
-    plan.weeklySchedule = schedule.map((day) => ({
-      ...day,
-      sourceRoutineId: day.type === "training" ? day.sourceRoutineId : null,
-      routineId:
-        day.type === "training" && day.sourceRoutineId
-          ? assignedRoutineBySource.get(day.sourceRoutineId)
-          : null,
-    }));
     await plan.save();
     await bumpCacheVersion(`dashboard:${athlete._id}`);
 
@@ -2010,7 +2054,7 @@ router.put("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
     if (
       !Number.isInteger(durationWeeks) ||
       durationWeeks < 1 ||
-      durationWeeks > 52
+      (durationWeeks > 52 && durationWeeks !== plan.durationWeeks)
     ) {
       return res
         .status(400)
@@ -2059,57 +2103,9 @@ router.put("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
       ownerId: athlete._id.toString(),
       trainingPlanId: String(plan._id),
     });
-    const existingBySource = new Map(
-      existingRoutines.map((routine) => [
-        String(routine.sourceRoutineId),
-        routine,
-      ]),
+    const copies = await preparePlanRoutines(
+      plan, schedule, sources, existingRoutines, req.body.branch, nextStatus === "active",
     );
-    const routineBySource = new Map();
-    const selectedRoutineIds = [];
-    for (const source of sources) {
-      let assigned = existingBySource.get(String(source._id));
-      if (!assigned) {
-        assigned = new Routine({
-          _id: `routine_${crypto.randomUUID()}`,
-          ownerId: athlete._id.toString(),
-          progressMode: "fresh",
-          progressScopeId: `scope_${crypto.randomUUID()}`,
-          sourceRoutineId: source._id,
-          sourceRoutineVersion: Number(source.version || 1),
-          kind: "assigned",
-          version: 1,
-          assignedByCoachId: req.user.id,
-          assignedAt: new Date(),
-          trainingPlanId: String(plan._id),
-          assignmentType: "plan",
-        });
-      }
-      assigned.name = source.name;
-      assigned.description = source.description || "";
-      assigned.templateGroup = source.templateGroup || "";
-      assigned.goal = source.goal || "";
-      assigned.level = source.level || "";
-      assigned.tags = source.tags || [];
-      assigned.exerciseOrderMode = source.exerciseOrderMode || "free";
-      assigned.branch = req.body.branch || assigned.branch || "general";
-      assigned.exercises = source.exercises || [];
-      assigned.sourceRoutineVersion = Number(source.version || 1);
-      assigned.isArchived = nextStatus !== "active";
-      assigned.isAvailableForTraining = nextStatus === "active";
-      await assigned.save();
-      selectedRoutineIds.push(String(assigned._id));
-      routineBySource.set(String(source._id), assigned._id);
-    }
-    await Routine.updateMany(
-      {
-        ownerId: athlete._id.toString(),
-        trainingPlanId: String(plan._id),
-        _id: { $nin: selectedRoutineIds },
-      },
-      { $set: { isArchived: true, isAvailableForTraining: false } },
-    );
-
     plan.name = name;
     plan.level = level;
     plan.goal = goal;
@@ -2122,15 +2118,14 @@ router.put("/athletes/:athleteId/plans/:planId", async (req, res, next) => {
       useCoachDefaults: req.body.followUp?.useCoachDefaults !== false,
       ...normalizeFollowUp(req.body.followUp, plan.followUp),
     };
-    plan.weeklySchedule = schedule.map((day) => ({
-      ...day,
-      sourceRoutineId: day.type === "training" ? day.sourceRoutineId : null,
-      routineId:
-        day.type === "training"
-          ? routineBySource.get(day.sourceRoutineId)
-          : null,
-    }));
+    plan.weeklySchedule = schedule;
+    await plan.validate();
+    for (const copy of copies) await copy.save();
     await plan.save();
+    await Routine.updateMany(
+      { ownerId: String(athlete._id), trainingPlanId: String(plan._id), _id: { $nin: copies.map(copy => copy._id) } },
+      { $set: { isArchived: true, isAvailableForTraining: false } },
+    );
     await bumpCacheVersion(`dashboard:${athlete._id}`);
 
     if (nextStatus === "active") {
